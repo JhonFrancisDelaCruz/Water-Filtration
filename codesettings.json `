@@ -1,0 +1,977 @@
+[1mdiff --git a/AQUASENSE_SETUP.md b/AQUASENSE_SETUP.md[m
+[1mindex 4c560de..c24ed16 100644[m
+[1m--- a/AQUASENSE_SETUP.md[m
+[1m+++ b/AQUASENSE_SETUP.md[m
+[36m@@ -1,52 +1,106 @@[m
+[31m-# Aquasense bring-up and demonstration guide[m
+[31m-[m
+[31m-## Hardware gate[m
+[31m-[m
+[31m-The existing sketch previously contained GPIO 4 and GPIO 8/9 guesses. `Aquasense_ESP32/config.h` now deliberately leaves all three assignments unset and stops compilation until they are confirmed. Confirm the exact ESP32-S3 board pinout and actual wires before editing these values. Measure the turbidity module's analog output at its maximum expected output before connecting it to the ESP32-S3: the ESP32-S3 GPIO is not 5 V tolerant. Confirm OLED supply voltage, logic levels, I²C address, and the actual SDA/SCL pins as well. Do not connect an unverified AO voltage to an ADC pin.[m
+[31m-[m
+[31m-The DFRobot module is the only water sensor. The firmware reports **raw ADC counts (0–4095)**, not NTU. Its Good/Warning/Poor boundaries cannot be set honestly until clean and cloudy water samples have been measured on this exact sensor and wiring.[m
+[31m-[m
+[31m-## Credentials and setup[m
+[31m-[m
+[31m-1. Rotate the Wi-Fi password and the device secret that appeared in the old sketch. Replace the device secret hash in the existing `devices.device_key_hash` row with lowercase SHA-256 hex of the new secret. Keep the raw secret only in the local ignored `Aquasense_ESP32/secrets.h` file on the device build machine.[m
+[31m-2. Copy `Aquasense_ESP32/secrets.h.example` to `Aquasense_ESP32/secrets.h`. Set the project's publishable/anon key, actual device row UUID, and rotated per-device secret. Never put the Supabase service-role key in firmware or the app.[m
+[31m-3. Set the confirmed GPIOs, actual OLED I²C address, and measured/calibrated ADC thresholds in `Aquasense_ESP32/config.h`. Set `TURBIDITY_CALIBRATED` true only after recording measurements in both clear and cloudy samples and determining which direction indicates clearer water.[m
+[31m-4. Install the Arduino ESP32 core and the Adafruit GFX / SSD1306 libraries. The BLE code uses the ESP32 Arduino core BLE stack; LittleFS and Preferences are provided by the core.[m
+[31m-5. Apply `front-end/supabase/migrations/202611270001_aquasense_mobile_rls.sql`. It is scoped to the existing Water Filter ESP32 UUID and replaces the two broad anon read policies. Inspect any future policy changes carefully because PostgreSQL permissive policies combine with OR. The migration adds policies/grants but no tables or columns.[m
+[31m-6. Keep the deployed `receive-sensor-data` Edge Function JWT verification disabled because device authentication is performed by its per-device SHA-256 secret check. From `front-end/`, link the Supabase project (`supabase link --project-ref ljpfhypcsdvodiwuxkmy`) and deploy (`supabase functions deploy receive-sensor-data`). Confirm the Supabase-provided `SUPABASE_SERVICE_ROLE_KEY` is available only in the function runtime. The live project currently has generated `bigint` primary keys for `sensor_readings.id` and `alerts.id`; the Edge Function must preserve those IDs and use a separate UUID idempotency field or another schema-compatible strategy before device testing.[m
+[31m-7. Copy `front-end/.env.example` to `front-end/.env` and set the project URL, publishable/anon key, and actual device UUID. The no-login app intentionally reads only the configured device through RLS. Those readings are visible to anyone who extracts the public app key and UUID, so do not use this design for private data.[m
+[31m-8. Install app dependencies with `npm ci`. BLE requires a native development build; Expo Go cannot load the native BLE module. Generate/build a development app with `npx expo run:android` or `npx expo run:ios` after validating the package/plugin against the installed Expo SDK.[m
+[31m-[m
+[31m-## Data contract[m
+[31m-[m
+[31m-- Firmware sends `reading_id` (UUID v4), `turbidity_value` (integer raw ADC, 0–4095), `water_status` (`Good`, `Warning`, or `Poor`), and optional `recorded_at` (UTC ISO-8601) in JSON.[m
+[31m-- It sends `x-device-id` and `x-device-secret` headers over certificate-verified HTTPS. The Edge Function hashes the submitted secret, validates the payload, stores the row using `reading_id` as the existing row ID, refreshes `devices.last_seen`, and creates an alert on entry into Warning/Poor. Retrying a queued reading reuses the same ID.[m
+[31m-- BLE GATT UUIDs and payloads are shared in `Aquasense_ESP32/config.h` and `front-end/src/services/provisioning.js`. The phone writes SSID and password characteristics, then `CONNECT`; the ESP32 stores credentials in Preferences/NVS, joins Wi-Fi, checks verified TLS reachability to Supabase, then notifies `OK` or `FAIL:...`. BLE remains available for setup but is not part of routine sensor uploads.[m
+[31m-- LittleFS stores queued JSON records. Successful server acknowledgement removes a record; connection/HTTP failure retains it for retry. BLE Wi-Fi writes require bonded LE Secure Connections encryption, but the current pairing does not provide MITM verification. NVS and LittleFS are not physically encrypted by this sketch. Production devices should enable ESP32 flash encryption and secure boot, protect the device secret in manufacturing, and add a user-verified BLE passkey before deployment.[m
+[31m-[m
+[31m-## Demo test checklist[m
+[31m-[m
+[31m-| # | Test | Expected result | Error clues |[m
+[31m-|---|---|---|---|[m
+[31m-| 1 | ESP32 startup on USB | Serial Monitor at 115200 shows Aquasense startup, storage state, BLE advertising, and Wi-Fi state. OLED shows Aquasense. | Reboot loop, brownout text, missing serial output, LittleFS mount failure, or OLED init failure. A storage mount failure must not be “fixed” by formatting if records matter. |[m
+[31m-| 2 | Turbidity sensor connection/disconnection | ADC changes within the board's verified safe voltage range. Disconnecting the sensor shows `Check sensor`, makes the sample invalid, and produces no Good status or upload. | ADC stuck at 0/full scale suggests wiring, supply, ground, or disconnected sensor; stop and recheck voltage before reconnecting. Any invalid sample shown/uploaded as Good is a firmware bug. |[m
+[31m-| 3 | Sensor stability | Repeated filtered readings settle in still water; spread stays below configured limit. | `Unstable` with high spread indicates bubbles, loose wiring, electrical noise, or an overly tight MAX_SPREAD setting. |[m
+[31m-| 4 | Sensor calibration | Record repeated readings in representative clear and cloudy reference water; set direction and boundaries so classifications agree with those samples. | If cloudy and clear ranges overlap substantially, fix mechanical/electrical instability; do not force arbitrary limits or claim NTU. |[m
+[31m-| 5 | OLED | Shows latest raw ADC, Good/Warning/Poor or invalid reason, Wi-Fi, and cloud/queue state. | Blank display: check confirmed SDA/SCL, address, supply, and I²C scan. Wrong/stale values: compare with serial output. |[m
+[31m-| 6 | Wi-Fi join | Saved 2.4 GHz credentials connect and serial prints IP/RSSI; NTP time becomes valid. | Repeated `[WIFI] Reconnecting` means wrong password, 5 GHz-only SSID, weak signal, or router isolation. |[m
+[31m-| 7 | Supabase authentication | A valid device UUID/secret gets HTTP 200; a wrong secret gets 401 without inserting data. | 401: wrong device row UUID or secret hash. 404: wrong function URL. TLS/negative HTTP code: clock, DNS, CA chain, or network issue. |[m
+[31m-| 8 | Database insertion | One valid POST creates one `sensor_readings` row with raw count, same status, UUID row ID, and reading timestamp. | 400 means invalid body/range/UUID/status. 500 means inspect Edge Function logs and table schema/permissions. |[m
+[31m-| 9 | Automatic alert | Transition Good→Warning or Good→Poor creates one matching `alerts` row; subsequent same-status samples do not flood alerts. Returning to Good then Warning creates a new alert. | Missing alert: inspect Edge Function logs and table insert permission; repeated alerts: inspect readings ordering and status transitions. |[m
+[31m-| 10 | Mobile monitor | Dashboard/Monitor refresh from Supabase, show raw ADC and same status, and mark device offline after three minutes without server contact. | `Set the Expo public...` means `.env` absent; RLS error means migration/policy mismatch; stale values mean device is not uploading. |[m
+[31m-| 11 | Historical retrieval | Day/Week/Month filters show timestamps in the selected range and chart/data rows use the same ADC values as the table. | Empty history despite known rows: verify device UUID, `created_at`, timezone/range, and RLS. |[m
+[31m-| 12 | BLE Wi-Fi configuration | Native app build discovers `Aquasense-ESP32`, connects, sends SSID/password, receives result, and device reconnects with new credentials after reboot. | Permission error: grant Nearby devices/Bluetooth. Device/service not found: BLE name/UUID mismatch or stale firmware. `FAIL:WIFI`: SSID/password, 2.4 GHz, range, DNS/TLS. |[m
+[31m-| 13 | Internet disconnection | Sensor remains sampled and valid records continue accumulating in LittleFS; OLED/serial indicate queued or unsent state. | Queue count does not rise: calibration disabled, invalid sensor, LittleFS unavailable, or capture interval issue. |[m
+[31m-| 14 | Offline buffering | Disconnect internet while keeping power; verify queue JSON files remain and contain unique UUIDs/ADC/status. | Queue file write failure or capacity message indicates flash/storage limit; do not reset/format before recovery. |[m
+[31m-| 15 | Reconnection and sync | Restore internet; oldest queued record uploads, database receives one row per ID with original recorded time when NTP had been available, and files disappear only after acknowledgement. | Repeated network errors: TLS/time/API/auth. Duplicates: verify deployed Edge Function uses `upsert` on the existing UUID `id` column and that firmware preserves the queue ID. |[m
+[31m-[m
+[31m-## Known demo boundaries[m
+[31m-[m
+[31m-- Firmware build is intentionally blocked until GPIOs and output voltage are verified, and sending is blocked until real calibration is set.[m
+[31m-- No physical board, sensor samples, Supabase schema access, device secret rotation, native mobile device, or Edge Function deployment credentials were available in this workspace. Hardware and cloud tests above need the actual equipment/project before the final live demonstration.[m
+[31m-- Device `is_online` is refreshed when the Edge Function receives a request. The app also derives effective online state from `last_seen`; no server cron job is added to rewrite old device rows to `is_online=false`.[m
+[31m-- `recorded_at` is optional when the device has no trustworthy RTC/NTP time. Such an offline reading receives the database upload timestamp, because a resettable millis counter cannot produce a truthful wall-clock history.[m
+[32m+[m[32m# AquaSense setup and deployment runbook[m
+[32m+[m
+[32m+[m[32mThis runbook records the repository-verified setup. Production deployment and migrations have **not** been performed. The current live schema was inspected read-only on 2026-11-28; the migrations still need a reviewed, approved deployment window.[m
+[32m+[m
+[32m+[m[32m## Hardware requirements before wiring[m
+[32m+[m
+[32m+[m[32m- Board: ESP32-S3 N16R8. GPIO assignments below are provisional and must be checked against the exact carrier board.[m
+[32m+[m[32m- Sensor: one analog turbidity sensor only. The exact DFRobot Gravity model is not confirmed. Do not connect AO to an ESP32 pin until the model and maximum AO voltage are verified. ESP32-S3 GPIO is not 5 V tolerant. For reference, DFRobot SEN0189 is specified for 5 V supply with 0–4.5 V analog output; if that is the actual model, AO needs a properly calculated divider before GPIO4. The ADC attenuation setting is not overvoltage protection.[m
+[32m+[m[32m- OLED: 0.96-inch I2C display; address 0x3C is provisional. Confirm voltage compatibility, address and wiring.[m
+[32m+[m[32m- RGB: GPIO5/6/7 are provisional. Confirm whether the LED is common-anode or common-cathode and use appropriate current limiting.[m
+[32m+[m
+[32m+[m[32mCurrent provisional map in `Aquasense_ESP32/config.h`: sensor ADC GPIO4, OLED SDA GPIO8/SCL GPIO9, RGB red/green/blue GPIO5/6/7. Do not treat this as a verified board wiring diagram.[m
+[32m+[m
+[32m+[m[32m## Firmware setup and build[m
+[32m+[m
+[32m+[m[32mInstall Arduino CLI and the Espressif Arduino core. This firmware uses the Arduino-ESP32 4.0 BLE API; compile against the pinned core version. From the repository root in PowerShell:[m
+[32m+[m
+[32m+[m[32m```powershell[m
+[32m+[m[32marduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json[m
+[32m+[m[32marduino-cli core install esp32:esp32@4.0.0[m
+[32m+[m[32marduino-cli lib install "Adafruit GFX Library"[m
+[32m+[m[32marduino-cli lib install "Adafruit SSD1306"[m
+[32m+[m[32mCopy-Item Aquasense_ESP32/secrets.h.example Aquasense_ESP32/secrets.h[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mFill the ignored local `Aquasense_ESP32/secrets.h` with the Supabase Function URL, public/publishable anon key, registered device UUID and device secret. Keep it out of source control and logs. The service-role key belongs only in Supabase-managed function secrets; it must never be put in firmware or the Expo app.[m
+[32m+[m
+[32m+[m[32mThe configured FQBN for an ESP32-S3 N16R8 with 16 MB flash, OPI PSRAM and the built-in `huge_app` partition is:[m
+[32m+[m
+[32m+[m[32m```powershell[m
+[32m+[m[32m$board = 'esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=huge_app'[m
+[32m+[m[32marduino-cli compile --fqbn $board Aquasense_ESP32[m
+[32m+[m[32marduino-cli upload --fqbn $board --port COMx Aquasense_ESP32[m
+[32m+[m[32marduino-cli monitor --port COMx --config baudrate=115200[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mReplace `COMx` with the actual port. `huge_app` includes a SPIFFS-labelled data partition used by Arduino's `LittleFS` mount; the sketch calls `LittleFS.begin(false)` so a mount failure does not format storage. The repository has no custom partition table and does not require another filesystem library. This partition choice does not provide an OTA slot.[m
+[32m+[m
+[32m+[m[32mFirmware samples GPIO4 with 12-bit ADC reads, configured for ADC_11db, and a trimmed average of 30 samples spaced 20 ms apart. Those are raw ADC counts, not NTU. Rail and spread thresholds are provisional fault checks and need physical validation.[m
+[32m+[m
+[32m+[m[32m### Calibration[m
+[32m+[m
+[32m+[m[32m`TURBIDITY_CALIBRATED` is `false`; both ADC limits are zero. Keep this disabled until the actual sensor and safe analog interface are installed and repeated clear-water and cloudy-water ADC measurements are recorded on the assembled board. Determine the direction empirically. Do not infer NTU or thresholds from another sensor model. Then update the config with the measured limits and direction and enable calibration.[m
+[32m+[m
+[32m+[m[32m## App setup and checks[m
+[32m+[m
+[32m+[m[32mUse Node.js/npm compatible with the lockfile and install from `front-end`:[m
+[32m+[m
+[32m+[m[32m```powershell[m
+[32m+[m[32mSet-Location front-end[m
+[32m+[m[32mnpm.cmd ci[m
+[32m+[m[32mCopy-Item .env.example .env[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mSet `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY`, and `EXPO_PUBLIC_AQUASENSE_DEVICE_ID` in the ignored local `.env`. The device id must identify the registered device row. These are public client settings, not a service-role credential. Do not add login or registration; the app is intentionally no-login.[m
+[32m+[m
+[32m+[m[32m```powershell[m
+[32m+[m[32mnpm.cmd run lint[m
+[32m+[m[32mnpx.cmd tsc --noEmit[m
+[32m+[m[32mnpx.cmd expo-doctor[m
+[32m+[m[32mnpx.cmd expo run:android[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mBLE provisioning requires a native development build with the Android BLE permissions and native module; Expo Go is not sufficient. Connect the ESP32 and Android device, grant Bluetooth/nearby-device permissions, choose a Wi-Fi network, and confirm provisioning succeeds. The device reports success only after Wi-Fi connects, system time is synchronized, and the configured Supabase host passes TLS verification.[m
+[32m+[m
+[32m+[m[32mFor an Android store build, configure EAS once and build with the repository's chosen production profile:[m
+[32m+[m
+[32m+[m[32m```powershell[m
+[32m+[m[32mnpx.cmd eas-cli@latest build:configure[m
+[32m+[m[32mnpx.cmd eas-cli@latest build --platform android --profile production[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mReview `eas.json`, application identifiers, signing credentials, permissions and environment variables before starting a release build. No app has been built or published as part of this review.[m
+[32m+[m
+[32m+[m[32m## Supabase schema and function[m
+[32m+[m
+[32m+[m[32mThe function uses device id + SHA-256 of the device secret for authentication, validates UUIDv4 reading ids and ADC/status fields, and uses `(device_id, device_reading_id)` for retry idempotency. The migration adds this key to readings and alerts while preserving generated bigint row IDs. The migration must be applied before deploying this function version, or writes referencing its new columns will fail.[m
+[32m+[m
+[32m+[m[32mThe linked production schema was queried read-only. It currently has the `devices`, `sensor_readings`, and `alerts` columns the code expects, but has no `device_reading_id` columns or idempotency indexes. Its existing anon read policies on readings and alerts use `USING true`; the RLS migration is still pending. The Supabase migrations tracking table was not present. The CLI dry run lists both local migrations as pending. Do not apply migrations until the output is reviewed against a fresh live preflight and a production change window.[m
+[32m+[m
+[32m+[m[32mFrom `front-end`, authenticate the Supabase CLI against the intended project, then run the read-only preflight and dry run:[m
+[32m+[m
+[32m+[m[32m```powershell[m
+[32m+[m[32msupabase link --project-ref ljpfhypcsdvodiwuxkmy[m
+[32m+[m[32msupabase db query --file supabase/preflight.sql --read-only --remote[m
+[32m+[m[32msupabase db push --dry-run --remote[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mReview the displayed columns, policies, indexes, target project and both migration names. If the live schema has changed, stop and reconcile migrations before proceeding. **Do not run the following commands until that review and production approval are complete.** The safe sequence is:[m
+[32m+[m
+[32m+[m[32m```powershell[m
+[32m+[m[32msupabase db push --remote[m
+[32m+[m[32msupabase functions deploy receive-sensor-data --project-ref ljpfhypcsdvodiwuxkmy[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mSet `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as managed Edge Function secrets (never in the repository, frontend `.env`, firmware, or command history). Confirm the function's `verify_jwt = false` setting remains intentional because device authentication uses the device headers. Function deployment and migrations were not performed during this repository work.[m
+[32m+[m
+[32m+[m[32m### Device-secret rotation[m
+[32m+[m
+[32m+[m[32mIf the secret may have been exposed, generate a new random secret locally, update the ignored firmware `secrets.h`, calculate its lowercase SHA-256 digest locally, then update only `devices.device_key_hash` for that device through an authorized Supabase SQL session. Coordinate the database hash update with reflashing the device so they use the same secret. Never print, paste, commit, or log the raw secret. Verify only that the device can authenticate after rotation. The read-only review checked that the production hash has the expected 64-character lowercase hex shape; it did not compare it with the local secret.[m
+[32m+[m
+[32m+[m[32m## Physical integration checks[m
+[32m+[m
+[32m+[m[32mAfter wiring has been independently verified, test the sensor voltage at the ESP32 ADC input before connecting it. Confirm it remains within the ESP32-S3 electrical limits through sensor power-up and all operating conditions. Then verify the OLED address/display, RGB polarity/current limiting, ADC stability, Wi-Fi provisioning and HTTPS upload. Use actual measured readings only. Confirm that retrying one captured reading id does not create a second row, that a new id does, and that warning/poor transitions create at most one alert per reading. Check live monitoring, history and alert rendering in the native app.[m
+[32m+[m
+[32m+[m[32mHistory fetches the selected period in 1000-row pages for full-period statistics and a sampled trend; the table displays at most the latest 500 rows to keep the screen responsive. Physical hardware and production access are required for the electrical, calibration, end-to-end BLE/TLS, and post-migration validation steps.[m
+[1mdiff --git a/Aquasense_ESP32/Aquasense_ESP32.ino b/Aquasense_ESP32/Aquasense_ESP32.ino[m
+[1mindex e174cd7..a39c093 100644[m
+[1m--- a/Aquasense_ESP32/Aquasense_ESP32.ino[m
+[1m+++ b/Aquasense_ESP32/Aquasense_ESP32.ino[m
+[36m@@ -1,4 +1,3 @@[m
+[31m-[m
+ // Aquasense - ESP32-S3 turbidity monitor -> Supabase[m
+ // Sensor values are RAW ADC counts (0-4095), NOT NTU.[m
+ [m
+[36m@@ -11,17 +10,15 @@[m
+ #include <time.h>[m
+ #include <Preferences.h>[m
+ #include <LittleFS.h>[m
+[31m-#include <BLEDevice.h>[m
+[31m-#include <BLEServer.h>[m
+[31m-#include <BLEUtils.h>[m
+[31m-#include <BLE2902.h>[m
+[31m-#include <BLESecurity.h>[m
+[32m+[m[32m#include <BLE.h>[m
+ #include <esp_system.h>[m
+ [m
+ #include "config.h"[m
+ #include "secrets.h"[m
+ [m
+ // Root CA certificate used to verify the Supabase server.[m
+[32m+[m[32m// IMPORTANT: paste your ORIGINAL, unmodified PEM between the markers below.[m
+[32m+[m[32m// (The one in the pasted message had broken line lengths, so it was not copied.)[m
+ static const char SUPABASE_ROOT_CA[] PROGMEM = R"EOF([m
+ -----BEGIN CERTIFICATE-----[m
+ MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw[m
+[36m@@ -65,17 +62,22 @@[m [mconst int     SENSOR_PIN = TURBIDITY_ADC_PIN;[m
+ const int     SDA_PIN    = OLED_SDA_PIN;[m
+ const int     SCL_PIN    = OLED_SCL_PIN;[m
+ const uint8_t OLED_ADDR  = OLED_I2C_ADDRESS;[m
+[32m+[m[32mconst int     RED_PIN    = RGB_RED_PIN;[m
+[32m+[m[32mconst int     GREEN_PIN  = RGB_GREEN_PIN;[m
+[32m+[m[32mconst int     BLUE_PIN   = RGB_BLUE_PIN;[m
+[32m+[m
+[32m+[m[32m// Set true if your RGB LED is common-anode (LOW = on)[m
+[32m+[m[32mconst bool RGB_COMMON_ANODE = false;[m
+ [m
+ // ---- Sampling ----[m
+ const int           NUM_SAMPLES      = 30;   // samples per averaged reading[m
+ const int           TRIM_COUNT       = 3;    // lowest/highest samples discarded[m
+ const unsigned long SAMPLE_PERIOD_MS = 20;   // time between samples[m
+[31m-const int           MAX_SPREAD       = 150;  // above this = "Unstable" (tune for your setup)[m
+[32m+[m[32mconst int           MAX_SPREAD       = 150;  // above this = "Unstable"[m
+ const int           ADC_RAIL_LOW     = 10;   // at/below = sensor probably disconnected[m
+ const int           ADC_RAIL_HIGH    = 4085; // at/above = sensor probably disconnected[m
+ [m
+ // ---- Calibration / classification ----[m
+[31m-// Fill these from YOUR Step 2 measurements, then set CALIBRATED = true.[m
+ const bool CALIBRATED            = TURBIDITY_CALIBRATED;[m
+ const bool ADC_HIGHER_IS_CLEARER = ADC_DIRECTION_HIGHER_CLEARER;[m
+ const int  GOOD_LIMIT            = ADC_GOOD_LIMIT;[m
+[36m@@ -84,17 +86,20 @@[m [mconst int  POOR_LIMIT            = ADC_POOR_LIMIT;[m
+ // Lower-is-clearer : adc <= GOOD_LIMIT -> Good, adc <= POOR_LIMIT -> Warning, else Poor[m
+ [m
+ // ---- Timing ----[m
+[31m-const unsigned long SEND_INTERVAL_MS = 60000;  // one reading per minute[m
+[31m-const unsigned long RETRY_DELAY_MS   = 15000;[m
+[31m-const unsigned long WIFI_RETRY_MS    = 10000;[m
+[31m-const unsigned long OLED_PERIOD_MS   = 500;[m
+[31m-const int           HTTP_TIMEOUT_MS  = 5000;[m
+[32m+[m[32mconst unsigned long SEND_INTERVAL_MS   = 60000;  // one reading per minute[m
+[32m+[m[32mconst unsigned long RETRY_DELAY_MS     = 15000;[m
+[32m+[m[32mconst unsigned long WIFI_RETRY_MS      = 10000;[m
+[32m+[m[32mconst unsigned long OLED_PERIOD_MS     = 500;[m
+[32m+[m[32mconst unsigned long PROVISION_TIMEOUT_MS = 45000;[m
+[32m+[m[32mconst unsigned long PROVISION_TLS_RETRY_MS = 2500;[m
+[32m+[m[32mconst int           HTTP_TIMEOUT_MS    = 5000;[m
+ [m
+ // ===================== STATE =====================[m
+ [m
+ Adafruit_SSD1306 display(128, 64, &Wire, -1);[m
+ Preferences prefs;[m
+[31m-BLECharacteristic* bleStatus = nullptr;[m
+[32m+[m[32mBLECharacteristic bleStatus;[m
+[32m+[m[32mbool bleStatusReady = false;[m
+ String pendingSsid, pendingPassword;[m
+ volatile bool wifiConfigRequested = false;[m
+ bool provisioningActive = false;[m
+[36m@@ -116,7 +121,6 @@[m [mconst char* invalidWhy   = "Starting";[m
+ [m
+ bool wasConnected = false;[m
+ bool timeSyncStarted = false;[m
+[31m-unsigned long lastWifiCheckMs = 0;[m
+ unsigned long lastWifiAttemptMs = 0;[m
+ [m
+ bool firstSendDue = true;[m
+[36m@@ -137,10 +141,13 @@[m [mvoid readTurbiditySensor();[m
+ void filterSensorReadings();[m
+ const char* classifyWaterQuality(int adc);[m
+ void updateOLED();[m
+[32m+[m[32mvoid setRgbColor(uint8_t r, uint8_t g, uint8_t b);[m
+[32m+[m[32mvoid updateRgbStatus();[m
+ void handleSendSchedule();[m
+ bool sendSensorDataToSupabase(const String& payload);[m
+ bool handleSupabaseResponse(int code, const String& body);[m
+ bool isTimeSynced();[m
+[32m+[m[32mbool getSupabaseHost(char* host, size_t hostSize);[m
+ String makeReadingId();[m
+ bool enqueueReading();[m
+ void syncReadingQueue();[m
+[36m@@ -152,12 +159,20 @@[m [mvoid setup() {[m
+   delay(1000);[m
+   Serial.println("\n=== Aquasense ESP32-S3 starting ===");[m
+ [m
+[32m+[m[32m  pinMode(RED_PIN, OUTPUT);[m
+[32m+[m[32m  pinMode(GREEN_PIN, OUTPUT);[m
+[32m+[m[32m  pinMode(BLUE_PIN, OUTPUT);[m
+[32m+[m[32m  setRgbColor(0, 0, 255); // Blue on startup[m
+[32m+[m
+   prefs.begin("aquasense", false);[m
+   savedSsid = prefs.getString("ssid", "");[m
+   savedPassword = prefs.getString("password", "");[m
+[32m+[m
+[32m+[m[32m  // Mount without formatting so a mount problem cannot erase queued readings.[m
+   storageOk = LittleFS.begin(false);[m
+[31m-  if (!storageOk) Serial.println("[QUEUE] LittleFS mount failed; not formatting flash to avoid erasing data");[m
+[32m+[m[32m  if (!storageOk) Serial.println("[QUEUE] LittleFS mount failed");[m
+   else if (!LittleFS.exists("/queue")) LittleFS.mkdir("/queue");[m
+[32m+[m
+   startBleProvisioning();[m
+ [m
+   analogReadResolution(12);[m
+[36m@@ -190,67 +205,153 @@[m [mvoid loop() {[m
+   handleSendSchedule();[m
+   syncReadingQueue();[m
+   updateOLED();[m
+[32m+[m[32m  updateRgbStatus();[m
+   delay(1);[m
+ }[m
+ [m
+[31m-// ===================== WI-FI =====================[m
+[32m+[m[32m// ===================== WI-FI & BLE (CORE 4.0) =====================[m
+ [m
+[31m-class WifiFieldCallbacks : public BLECharacteristicCallbacks {[m
+[31m-  bool isSsid;[m
+[31m-public:[m
+[31m-  explicit WifiFieldCallbacks(bool ssid) : isSsid(ssid) {}[m
+[31m-  void onWrite(BLECharacteristic* characteristic) override {[m
+[31m-    String value = characteristic->getValue().c_str();[m
+[31m-    if (isSsid) pendingSsid = value.substring(0, 32);[m
+[31m-    else pendingPassword = value.substring(0, 63);[m
+[31m-  }[m
+[31m-};[m
+[32m+[m[32mvoid connectWiFi() {[m
+[32m+[m[32m  WiFi.mode(WIFI_STA);[m
+[32m+[m[32m  WiFi.setAutoReconnect(true);[m
+[32m+[m[32m  WiFi.begin(savedSsid.c_str(), savedPassword.c_str());[m
+[32m+[m[32m  lastWifiAttemptMs = millis();[m
+[32m+[m[32m  Serial.println("[WIFI] Connecting to saved network");[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid checkWiFiConnection() {[m
+[32m+[m[32m  const unsigned long now = millis();[m
+[32m+[m[32m  const bool connected = (WiFi.status() == WL_CONNECTED);[m
+ [m
+[31m-class WifiCommandCallbacks : public BLECharacteristicCallbacks {[m
+[31m-  void onWrite(BLECharacteristic* characteristic) override {[m
+[31m-    if (String(characteristic->getValue().c_str()) == "CONNECT") wifiConfigRequested = true;[m
+[32m+[m[32m  if (connected && !wasConnected) {[m
+[32m+[m[32m    wasConnected = true;[m
+[32m+[m[32m    Serial.printf("[WIFI] Connected, IP %s\n", WiFi.localIP().toString().c_str());[m
+[32m+[m[32m    if (!timeSyncStarted) {[m
+[32m+[m[32m      configTime(0, 0, "pool.ntp.org", "time.nist.gov");[m
+[32m+[m[32m      timeSyncStarted = true;[m
+[32m+[m[32m      Serial.println("[TIME] NTP sync started");[m
+[32m+[m[32m    }[m
+[32m+[m[32m  } else if (!connected && wasConnected) {[m
+[32m+[m[32m    wasConnected = false;[m
+[32m+[m[32m    Serial.println("[WIFI] Disconnected");[m
+   }[m
+[31m-};[m
+ [m
+[31m-class WifiServerCallbacks : public BLEServerCallbacks {[m
+[31m-  void onDisconnect(BLEServer*) override {[m
+[31m-    BLEDevice::startAdvertising();[m
+[31m-    Serial.println("[BLE] Client disconnected; advertising resumed");[m
+[32m+[m[32m  // Retry in the background (but never while BLE provisioning is mid-attempt)[m
+[32m+[m[32m  if (!connected && !provisioningActive && savedSsid.length() &&[m
+[32m+[m[32m      now - lastWifiAttemptMs >= WIFI_RETRY_MS) {[m
+[32m+[m[32m    Serial.println("[WIFI] Retrying connection");[m
+[32m+[m[32m    WiFi.disconnect(false, false);[m
+[32m+[m[32m    connectWiFi();[m
+   }[m
+[31m-};[m
+[32m+[m[32m}[m
+ [m
+[31m-void startBleProvisioning() {[m
+[31m-  BLEDevice::init(AQUASENSE_BLE_NAME);[m
+[31m-  BLESecurity* security = new BLESecurity();[m
+[31m-  security->setAuthenticationMode(true, false, true); // bonded LE Secure Connections; encrypted GATT writes[m
+[31m-  BLEServer* server = BLEDevice::createServer();[m
+[31m-  server->setCallbacks(new WifiServerCallbacks());[m
+[31m-  BLEService* service = server->createService(AQUASENSE_BLE_SERVICE);[m
+[31m-  BLECharacteristic* ssid = service->createCharacteristic(AQUASENSE_BLE_SSID_CHAR, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_ENC);[m
+[31m-  BLECharacteristic* password = service->createCharacteristic(AQUASENSE_BLE_PASSWORD_CHAR, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_ENC);[m
+[31m-  BLECharacteristic* command = service->createCharacteristic(AQUASENSE_BLE_COMMAND_CHAR, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_ENC);[m
+[31m-  bleStatus = service->createCharacteristic(AQUASENSE_BLE_STATUS_CHAR, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);[m
+[31m-  bleStatus->addDescriptor(new BLE2902());[m
+[31m-  ssid->setCallbacks(new WifiFieldCallbacks(true));[m
+[31m-  password->setCallbacks(new WifiFieldCallbacks(false));[m
+[31m-  command->setCallbacks(new WifiCommandCallbacks());[m
+[31m-  bleStatus->setValue("READY");[m
+[31m-  service->start();[m
+[31m-  BLEAdvertising* advertising = BLEDevice::getAdvertising();[m
+[31m-  advertising->addServiceUUID(AQUASENSE_BLE_SERVICE);[m
+[31m-  advertising->setScanResponse(true);[m
+[31m-  BLEDevice::startAdvertising();[m
+[31m-  Serial.printf("[BLE] Advertising as %s for Wi-Fi setup\n", AQUASENSE_BLE_NAME);[m
+[32m+[m[32mbool isTimeSynced() {[m
+[32m+[m[32m  return time(nullptr) > 1700000000;  // after Nov 2023 = NTP has set the clock[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mbool getSupabaseHost(char* host, size_t hostSize) {[m
+[32m+[m[32m  const char* scheme = strstr(SUPABASE_FUNCTION_URL, "://");[m
+[32m+[m[32m  if (!scheme || hostSize == 0) return false;[m
+[32m+[m
+[32m+[m[32m  const char* start = scheme + 3;[m
+[32m+[m[32m  const char* end = strchr(start, '/');[m
+[32m+[m[32m  const size_t length = end ? static_cast<size_t>(end - start) : strlen(start);[m
+[32m+[m[32m  if (length == 0 || length >= hostSize) return false;[m
+[32m+[m
+[32m+[m[32m  memcpy(host, start, length);[m
+[32m+[m[32m  host[length] = '\0';[m
+[32m+[m[32m  return true;[m
+ }[m
+ [m
+ void notifyBleStatus(const String& message) {[m
+[31m-  if (!bleStatus) return;[m
+[31m-  bleStatus->setValue(message.c_str());[m
+[31m-  bleStatus->notify();[m
+[32m+[m[32m  if (!bleStatusReady) return;[m
+[32m+[m[32m  bleStatus.setValue(message.c_str());[m
+[32m+[m[32m  bleStatus.notify();[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid startBleProvisioning() {[m
+[32m+[m[32m  BTStatus bleInit = BLE.begin(AQUASENSE_BLE_NAME);[m
+[32m+[m[32m  if (!bleInit) {[m
+[32m+[m[32m    Serial.printf("[BLE] Initialization failed: %s\n", bleInit.toString());[m
+[32m+[m[32m    return;[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  BLESecurity security = BLE.getSecurity();[m
+[32m+[m[32m  if (!security) {[m
+[32m+[m[32m    Serial.println("[BLE] Security manager unavailable");[m
+[32m+[m[32m    return;[m
+[32m+[m[32m  }[m
+[32m+[m[32m  security.setAuthenticationMode(true, false, true); // bonded LE Secure Connections[m
+[32m+[m
+[32m+[m[32m  BLEServer server = BLE.createServer();[m
+[32m+[m[32m  if (!server) {[m
+[32m+[m[32m    Serial.println("[BLE] Could not create GATT server");[m
+[32m+[m[32m    return;[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  BLEService service = server.createService(AQUASENSE_BLE_SERVICE);[m
+[32m+[m[32m  if (!service) {[m
+[32m+[m[32m    Serial.println("[BLE] Could not create GATT service");[m
+[32m+[m[32m    return;[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  BLECharacteristic ssid = service.createCharacteristic([m
+[32m+[m[32m    AQUASENSE_BLE_SSID_CHAR,[m
+[32m+[m[32m    BLEProperty::Write,[m
+[32m+[m[32m    BLEPermission::WriteEncrypted[m
+[32m+[m[32m  );[m
+[32m+[m[32m  ssid.onWrite([](BLECharacteristic& chr, const BLEConnInfo& conn) {[m
+[32m+[m[32m    pendingSsid = chr.getStringValue().substring(0, 32);[m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  BLECharacteristic password = service.createCharacteristic([m
+[32m+[m[32m    AQUASENSE_BLE_PASSWORD_CHAR,[m
+[32m+[m[32m    BLEProperty::Write,[m
+[32m+[m[32m    BLEPermission::WriteEncrypted[m
+[32m+[m[32m  );[m
+[32m+[m[32m  password.onWrite([](BLECharacteristic& chr, const BLEConnInfo& conn) {[m
+[32m+[m[32m    pendingPassword = chr.getStringValue().substring(0, 63);[m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  BLECharacteristic command = service.createCharacteristic([m
+[32m+[m[32m    AQUASENSE_BLE_COMMAND_CHAR,[m
+[32m+[m[32m    BLEProperty::Write,[m
+[32m+[m[32m    BLEPermission::WriteEncrypted[m
+[32m+[m[32m  );[m
+[32m+[m[32m  command.onWrite([](BLECharacteristic& chr, const BLEConnInfo& conn) {[m
+[32m+[m[32m    if (chr.getStringValue() == "CONNECT") wifiConfigRequested = true;[m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  bleStatus = service.createCharacteristic([m
+[32m+[m[32m    AQUASENSE_BLE_STATUS_CHAR,[m
+[32m+[m[32m    BLEProperty::Read | BLEProperty::Notify,[m
+[32m+[m[32m    BLEPermission::ReadOpen[m
+[32m+[m[32m  );[m
+[32m+[m[32m  bleStatus.setValue("READY");[m
+[32m+[m[32m  bleStatusReady = true;[m
+[32m+[m
+[32m+[m[32m  // Core 4.0 BLE registers all services when the server starts.[m
+[32m+[m[32m  if (!server.start()) {[m
+[32m+[m[32m    bleStatusReady = false;[m
+[32m+[m[32m    Serial.println("[BLE] Could not start GATT server");[m
+[32m+[m[32m    return;[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  BLEAdvertising advertising = BLE.getAdvertising();[m
+[32m+[m[32m  advertising.addServiceUUID(AQUASENSE_BLE_SERVICE);[m
+[32m+[m[32m  advertising.setScanResponse(true);[m
+[32m+[m[32m  if (!BLE.startAdvertising()) {[m
+[32m+[m[32m    Serial.println("[BLE] Could not start advertising");[m
+[32m+[m[32m    return;[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  Serial.printf("[BLE] Advertising as %s for Wi-Fi setup\n", AQUASENSE_BLE_NAME);[m
+ }[m
+ [m
+ void serviceBleProvisioning() {[m
+   const unsigned long now = millis();[m
+[32m+[m
+[32m+[m[32m  // 1) Start a new provisioning attempt[m
+   if (wifiConfigRequested && !provisioningActive) {[m
+     wifiConfigRequested = false;[m
+     if (!pendingSsid.length() || pendingPassword.length() > 63) {[m
+[36m@@ -262,81 +363,76 @@[m [mvoid serviceBleProvisioning() {[m
+     WiFi.begin(pendingSsid.c_str(), pendingPassword.c_str());[m
+     provisioningActive = true;[m
+     provisioningStartedMs = now;[m
+[32m+[m[32m    lastProvisionTlsCheckMs = 0;[m
+     notifyBleStatus("CONNECTING");[m
+[31m-    Serial.printf("[BLE] Joining Wi-Fi SSID '%s'\n", pendingSsid.c_str());[m
+[32m+[m[32m    Serial.printf("[BLE] Provisioning Wi-Fi: %s\n", pendingSsid.c_str());[m
+[32m+[m[32m    return;[m
+   }[m
+[32m+[m
+[32m+[m[32m  // 2) Watch the attempt[m
+   if (!provisioningActive) return;[m
+[31m-  if (WiFi.status() == WL_CONNECTED && isTimeSynced() && now - lastProvisionTlsCheckMs >= 3000) {[m
+[31m-    lastProvisionTlsCheckMs = now;[m
+[31m-    WiFiClientSecure tls;[m
+[31m-    tls.setCACert(SUPABASE_ROOT_CA);[m
+[31m-    tls.setTimeout(5);[m
+[31m-    const bool tlsOk = tls.connect("ljpfhypcsdvodiwuxkmy.supabase.co", 443);[m
+[31m-    tls.stop();[m
+[31m-    if (tlsOk) {[m
+[31m-      savedSsid = pendingSsid;[m
+[31m-      savedPassword = pendingPassword;[m
+[31m-      prefs.putString("ssid", savedSsid);[m
+[31m-      prefs.putString("password", savedPassword);[m
+[31m-      if (!timeSyncStarted) {[m
+[31m-        configTime(0, 0, "pool.ntp.org", "time.google.com");[m
+[31m-        timeSyncStarted = true;[m
+[31m-      }[m
+[31m-      notifyBleStatus("OK");[m
+[31m-      Serial.printf("[BLE] Wi-Fi and verified TLS ready. IP: %s\n", WiFi.localIP().toString().c_str());[m
+[31m-      provisioningActive = false;[m
+[31m-      wasConnected = true;[m
+[31m-      return;[m
+[31m-    }[m
+[31m-  }[m
+[31m-  if (now - provisioningStartedMs >= 60000) {[m
+[32m+[m
+[32m+[m[32m  if (now - provisioningStartedMs > PROVISION_TIMEOUT_MS) {[m
+[32m+[m[32m    WiFi.disconnect(false, false);[m
+     provisioningActive = false;[m
+[31m-    notifyBleStatus("FAIL:WIFI");[m
+[31m-    Serial.println("[BLE] Wi-Fi join/TLS check failed; keeping previously stored credentials");[m
+[31m-    WiFi.disconnect();[m
+[31m-    if (savedSsid.length()) WiFi.begin(savedSsid.c_str(), savedPassword.c_str());[m
+[32m+[m[32m    pendingPassword = "";[m
+[32m+[m[32m    notifyBleStatus("FAIL:WIFI_OR_INTERNET");[m
+[32m+[m[32m    Serial.println("[BLE] Provisioning failed (timeout)");[m
+[32m+[m[32m    if (savedSsid.length()) connectWiFi();  // fall back to the old network[m
+[32m+[m[32m    return;[m
+   }[m
+[31m-}[m
+[31m-[m
+[31m-void connectWiFi() {[m
+[31m-  WiFi.mode(WIFI_STA);[m
+[31m-  WiFi.setAutoReconnect(true);[m
+[31m-  WiFi.begin(savedSsid.c_str(), savedPassword.c_str());[m
+[31m-  lastWifiAttemptMs = millis();[m
+[31m-  Serial.printf("[WIFI] Connecting to \"%s\"...\n", savedSsid.c_str());[m
+[31m-}[m
+[31m-[m
+[31m-void checkWiFiConnection() {[m
+[31m-  unsigned long now = millis();[m
+[31m-  if (now - lastWifiCheckMs < 1000) return;[m
+[31m-  lastWifiCheckMs = now;[m
+ [m
+[31m-  bool connected = (WiFi.status() == WL_CONNECTED);[m
+[32m+[m[32m  if (WiFi.status() != WL_CONNECTED || !isTimeSynced() ||[m
+[32m+[m[32m      now - lastProvisionTlsCheckMs < PROVISION_TLS_RETRY_MS) return;[m
+ [m
+[31m-  if (connected && !wasConnected) {[m
+[31m-    Serial.printf("[WIFI] Connected. IP: %s, RSSI: %d dBm\n",[m
+[31m-                  WiFi.localIP().toString().c_str(), WiFi.RSSI());[m
+[31m-    if (!timeSyncStarted) {[m
+[31m-      configTime(0, 0, "pool.ntp.org", "time.google.com");[m
+[31m-      timeSyncStarted = true;[m
+[31m-      Serial.println("[TIME] NTP sync started");[m
+[31m-    }[m
+[31m-  }[m
+[31m-  if (!connected && wasConnected) {[m
+[31m-    Serial.println("[WIFI] Connection lost");[m
+[32m+[m[32m  lastProvisionTlsCheckMs = now;[m
+[32m+[m[32m  char supabaseHost[128];[m
+[32m+[m[32m  if (!getSupabaseHost(supabaseHost, sizeof(supabaseHost))) {[m
+[32m+[m[32m    provisioningActive = false;[m
+[32m+[m[32m    pendingPassword = "";[m
+[32m+[m[32m    notifyBleStatus("FAIL:SERVER_CONFIG");[m
+[32m+[m[32m    Serial.println("[BLE] Supabase function URL is invalid");[m
+[32m+[m[32m    if (savedSsid.length()) connectWiFi();[m
+[32m+[m[32m    return;[m
+   }[m
+[31m-  wasConnected = connected;[m
+ [m
+[31m-  if (!connected && now - lastWifiAttemptMs >= WIFI_RETRY_MS) {[m
+[31m-    Serial.println("[WIFI] Reconnecting...");[m
+[31m-    WiFi.disconnect();[m
+[31m-    if (savedSsid.length()) WiFi.begin(savedSsid.c_str(), savedPassword.c_str());[m
+[31m-    lastWifiAttemptMs = now;[m
+[32m+[m[32m  WiFiClientSecure tls;[m
+[32m+[m[32m  tls.setCACert(SUPABASE_ROOT_CA);[m
+[32m+[m[32m  tls.setTimeout(5000);[m
+[32m+[m[32m  const bool tlsOk = tls.connect(supabaseHost, 443);[m
+[32m+[m[32m  tls.stop();[m
+[32m+[m[32m  if (!tlsOk) {[m
+[32m+[m[32m    Serial.println("[BLE] Wi-Fi is up, but verified HTTPS is not reachable yet");[m
+[32m+[m[32m  } else {[m
+[32m+[m[32m    savedSsid = pendingSsid;[m
+[32m+[m[32m    savedPassword = pendingPassword;[m
+[32m+[m[32m    prefs.putString("ssid", savedSsid);[m
+[32m+[m[32m    prefs.putString("password", savedPassword);[m
+[32m+[m[32m    pendingPassword = "";            // don't keep the password around in RAM[m
+[32m+[m[32m    provisioningActive = false;[m
+[32m+[m[32m    wasConnected = false;            // lets checkWiFiConnection() start NTP[m
+[32m+[m[32m    notifyBleStatus("OK");[m
+[32m+[m[32m    Serial.println("[BLE] Wi-Fi and verified HTTPS provisioned and saved");[m
+   }[m
+ }[m
+ [m
+[31m-bool isTimeSynced() {[m
+[31m-  return time(nullptr) > 1700000000;  // any date after Nov 2023 means NTP worked[m
+[32m+[m[32m// ===================== RGB LED =====================[m
+[32m+[m
+[32m+[m[32mvoid setRgbColor(uint8_t r, uint8_t g, uint8_t b) {[m
+[32m+[m[32m  // r/g/b are treated as on/off (0 = off, anything else = on)[m
+[32m+[m[32m  const bool on = !RGB_COMMON_ANODE;[m
+[32m+[m[32m  digitalWrite(RED_PIN,   r ? on : !on);[m
+[32m+[m[32m  digitalWrite(GREEN_PIN, g ? on : !on);[m
+[32m+[m[32m  digitalWrite(BLUE_PIN,  b ? on : !on);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid updateRgbStatus() {[m
+[32m+[m[32m  if (!CALIBRATED)               { setRgbColor(255, 0, 255); return; } // purple: calibrate[m
+[32m+[m[32m  if (!latestValid)              { setRgbColor(0, 0, 255);   return; } // blue: invalid/starting[m
+[32m+[m[32m  const char* s = classifyWaterQuality(latestAdc);[m
+[32m+[m[32m  if (!strcmp(s, "Good"))        setRgbColor(0, 255, 0);               // green[m
+[32m+[m[32m  else if (!strcmp(s, "Warning")) setRgbColor(255, 255, 0);            // yellow[m
+[32m+[m[32m  else                           setRgbColor(255, 0, 0);               // red[m
+ }[m
+ [m
+ // ===================== SENSOR =====================[m
+[36m@@ -562,7 +658,7 @@[m [mbool sendSensorDataToSupabase(const String& payload) {[m
+   http.setConnectTimeout(HTTP_TIMEOUT_MS);[m
+   http.setTimeout(HTTP_TIMEOUT_MS);[m
+ [m
+[31m- if (!http.begin(client, SUPABASE_FUNCTION_URL)) {[m
+[32m+[m[32m  if (!http.begin(client, SUPABASE_FUNCTION_URL)) {[m
+     Serial.println("[SUPABASE] http.begin failed");[m
+     cloudMsg = "Begin failed";[m
+     return false;[m
+[36m@@ -572,8 +668,6 @@[m [mbool sendSensorDataToSupabase(const String& payload) {[m
+   http.addHeader("x-device-id", AQUASENSE_DEVICE_ID);[m
+   http.addHeader("x-device-secret", AQUASENSE_DEVICE_SECRET);[m
+ [m
+[31m-  Serial.printf("[SUPABASE] POST: %s\n", payload.c_str());[m
+[31m-[m
+   int code = http.POST((uint8_t*)payload.c_str(), payload.length());[m
+   String body = (code > 0) ? http.getString() : http.errorToString(code);[m
+   http.end();[m
+[1mdiff --git a/Aquasense_ESP32/config.h b/Aquasense_ESP32/config.h[m
+[1mindex 2abae66..eb818e3 100644[m
+[1m--- a/Aquasense_ESP32/config.h[m
+[1m+++ b/Aquasense_ESP32/config.h[m
+[36m@@ -1,13 +1,22 @@[m
+ #pragma once[m
+ [m
+[31m-// Set these only after confirming the board wiring and sensor analog output.[m
+[31m-// ESP32-S3 ADC inputs are not 5 V tolerant. Never connect a sensor AO above[m
+[31m-// the ESP32-S3 GPIO's documented input limit; measure AO before connecting.[m
+[32m+[m[32m// Provisional board wiring supplied for the current ESP32-S3 N16R8 setup.[m
+[32m+[m[32m// Confirm the carrier-board pinout before wiring peripherals.[m
+ #define TURBIDITY_ADC_PIN 4[m
+ #define OLED_SDA_PIN 8[m
+ #define OLED_SCL_PIN 9[m
+[32m+[m[32m// Provisional; confirm with the display's address scan before final wiring.[m
+ #define OLED_I2C_ADDRESS 0x3C[m
+ [m
+[32m+[m[32m// Provisional RGB LED pins; verify the LED wiring, current limiting, and polarity.[m
+[32m+[m[32m#define RGB_RED_PIN 5[m
+[32m+[m[32m#define RGB_GREEN_PIN 6[m
+[32m+[m[32m#define RGB_BLUE_PIN 7[m
+[32m+[m
+[32m+[m[32m// GPIO4 is ADC1_CH3 on ESP32-S3. ADC_11db is configured in the sketch, but[m
+[32m+[m[32m// ADC attenuation does not protect a pin from overvoltage. Measure the sensor[m
+[32m+[m[32m// AO and use a correctly sized divider if needed before making this connection.[m
+[32m+[m
+ // BLE GATT protocol shared with front-end/src/services/provisioning.js[m
+ #define AQUASENSE_BLE_NAME "Aquasense-ESP32"[m
+ #define AQUASENSE_BLE_SERVICE "7a8e0001-4d3b-4c2a-9f61-425541515345"[m
+[36m@@ -17,13 +26,15 @@[m
+ #define AQUASENSE_BLE_STATUS_CHAR "7a8e0005-4d3b-4c2a-9f61-425541515345"[m
+ [m
+ // Calibration remains disabled until clear/cloudy reference measurements are recorded.[m
+[32m+[m[32m// To enable: measure raw ADC in clear water and in cloudy water, set the two[m
+[32m+[m[32m// limits below, then change TURBIDITY_CALIBRATED to true.[m
+ #define TURBIDITY_CALIBRATED false[m
+ #define ADC_DIRECTION_HIGHER_CLEARER true[m
+ #define ADC_GOOD_LIMIT 0[m
+ #define ADC_POOR_LIMIT 0[m
+ [m
+ #if TURBIDITY_CALIBRATED && (ADC_GOOD_LIMIT < 0 || ADC_GOOD_LIMIT > 4095 || ADC_POOR_LIMIT < 0 || ADC_POOR_LIMIT > 4095)[m
+[31m-#error "ADC calibration limits must be within the 12-bit ADC range 0–4095."[m
+[32m+[m[32m#error "ADC calibration limits must be within the 12-bit ADC range 0 to 4095."[m
+ #endif[m
+ #if TURBIDITY_CALIBRATED && ADC_DIRECTION_HIGHER_CLEARER && (ADC_GOOD_LIMIT <= ADC_POOR_LIMIT)[m
+ #error "When higher ADC means clearer water, GOOD_LIMIT must be greater than POOR_LIMIT."[m
+[1mdiff --git a/front-end/.env.example b/front-end/.env.example[m
+[1mindex c8d0fbf..9fdb78c 100644[m
+[1m--- a/front-end/.env.example[m
+[1m+++ b/front-end/.env.example[m
+[36m@@ -1,3 +1,3 @@[m
+ EXPO_PUBLIC_SUPABASE_URL=https://ljpfhypcsdvodiwuxkmy.supabase.co[m
+ EXPO_PUBLIC_SUPABASE_ANON_KEY=replace_with_your_project_publishable_or_anon_key[m
+[31m-EXPO_PUBLIC_AQUASENSE_DEVICE_ID=replace_with_device_row_uuid[m
+[32m+[m[32mEXPO_PUBLIC_AQUASENSE_DEVICE_ID=4427891b-7a76-4512-b797-d158d8c4e619[m
+[1mdiff --git a/front-end/src/screens/HistoryScreen.js b/front-end/src/screens/HistoryScreen.js[m
+[1mindex 3189035..98292d1 100644[m
+[1m--- a/front-end/src/screens/HistoryScreen.js[m
+[1m+++ b/front-end/src/screens/HistoryScreen.js[m
+[36m@@ -35,7 +35,8 @@[m [mexport default function HistoryScreen() {[m
+   const values = records.map((r) => Number(r.turbidity_value)).filter(Number.isFinite);[m
+   const average = values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;[m
+   const highest = values.length ? Math.max(...values) : null;[m
+[31m-  const graph = ascending.slice(-24).map((r) => ({ label: new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), value: Number(r.turbidity_value) }));[m
+[32m+[m[32m  const graph = ascending.filter((_, index) => index % Math.max(1, Math.ceil(ascending.length / 24)) === 0).slice(-24).map((r) => ({ label: new Date(r.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), value: Number(r.turbidity_value) }));[m
+[32m+[m[32m  const visibleRecords = records.slice(0, 500);[m
+ [m
+   return ([m
+     <ScrollView style={[styles.screen, { backgroundColor: palette.background }]} contentContainerStyle={[styles.content, { paddingTop: TOP + 28 }]} showsVerticalScrollIndicator={false}>[m
+[36m@@ -56,7 +57,8 @@[m [mexport default function HistoryScreen() {[m
+       </View>[m
+       <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>[m
+         <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Recorded readings</Text>[m
+[31m-        {records.map((r) => <View key={r.id} style={styles.tr}><View style={{ flex: 1 }}><Text style={[styles.td, { color: palette.text }]}>{new Date(r.created_at).toLocaleString()}</Text></View><Text style={[styles.td, { color: palette.text }]}>{Number(r.turbidity_value).toFixed(0)} ADC</Text><Badge text={r.water_status} tone={r.water_status === 'Good' ? 'green' : r.water_status === 'Poor' ? 'red' : r.water_status === 'Warning' ? 'yellow' : 'blue'} /></View>)}[m
+[32m+[m[32m        {visibleRecords.map((r) => <View key={r.id} style={styles.tr}><View style={{ flex: 1 }}><Text style={[styles.td, { color: palette.text }]}>{new Date(r.created_at).toLocaleString()}</Text></View><Text style={[styles.td, { color: palette.text }]}>{Number(r.turbidity_value).toFixed(0)} ADC</Text><Badge text={r.water_status} tone={r.water_status === 'Good' ? 'green' : r.water_status === 'Poor' ? 'red' : r.water_status === 'Warning' ? 'yellow' : 'blue'} /></View>)}[m
+[32m+[m[32m        {records.length > visibleRecords.length && <Text style={[styles.empty, { color: palette.mutedText }]}>Showing the latest {visibleRecords.length} readings. Statistics and trend use all {records.length} readings in this period.</Text>}[m
+         {!records.length && !loading && <Text style={[styles.empty, { color: palette.mutedText }]}>No records to show.</Text>}[m
+       </View>[m
+     </ScrollView>[m
+[1mdiff --git a/front-end/src/screens/WifiConfigScreen.js b/front-end/src/screens/WifiConfigScreen.js[m
+[1mindex 9d69bb5..ba95908 100644[m
+[1m--- a/front-end/src/screens/WifiConfigScreen.js[m
+[1m+++ b/front-end/src/screens/WifiConfigScreen.js[m
+[36m@@ -205,7 +205,7 @@[m [mexport default function WifiConfigScreen({ onBack }) {[m
+             <Text style={styles.hint}>Enter the Wi-Fi network name exactly as shown by your router. ESP32-S3 supports 2.4 GHz networks only.</Text>[m
+ [m
+             <Button title="Save & Connect" onPress={handleSave} disabled={!canSave} height={52} style={{ marginTop: 18 }} />[m
+[31m-            <Text style={styles.footNote}>Your new Wi-Fi details are sent over Bluetooth. This takes about 20 seconds.</Text>[m
+[32m+[m[32m            <Text style={styles.footNote}>Your new Wi-Fi details are sent over Bluetooth and verified with a secure internet connection. This can take up to 45 seconds.</Text>[m
+           </Card>[m
+         </>[m
+       )}[m
+[36m@@ -281,7 +281,7 @@[m [mexport default function WifiConfigScreen({ onBack }) {[m
+               </View>[m
+             </View>[m
+             <View style={{ marginTop: 20 }}>[m
+[31m-              <Stepper steps={STEPS} current={Math.min(step, 2)} status="failed" failText="Failed after 20 seconds" />[m
+[32m+[m[32m              <Stepper steps={STEPS} current={Math.min(step, 2)} status="failed" failText="Setup failed" />[m
+             </View>[m
+           </Card>[m
+           <Card title="Things to check" style={{ paddingBottom: 14 }}>[m
+[1mdiff --git a/front-end/src/services/supabase.js b/front-end/src/services/supabase.js[m
+[1mindex 84797fe..d154478 100644[m
+[1m--- a/front-end/src/services/supabase.js[m
+[1m+++ b/front-end/src/services/supabase.js[m
+[36m@@ -29,12 +29,22 @@[m [mexport async function getDeviceSnapshot() {[m
+ [m
+ export async function getReadings({ from, to } = {}) {[m
+   if (!supabase) throw new Error('Set the Expo public Supabase URL, anon key, and device ID.');[m
+[31m-  let query = supabase.from('sensor_readings').select('id, device_id, turbidity_value, water_status, created_at').eq('device_id', deviceId).order('created_at', { ascending: false }).limit(500);[m
+[31m-  if (from) query = query.gte('created_at', from);[m
+[31m-  if (to) query = query.lte('created_at', to);[m
+[31m-  const { data, error } = await query;[m
+[31m-  if (error) throw error;[m
+[31m-  return data || [];[m
+[32m+[m[32m  const pageSize = 1000;[m
+[32m+[m[32m  const readings = [];[m
+[32m+[m[32m  for (let offset = 0; ; offset += pageSize) {[m
+[32m+[m[32m    let query = supabase.from('sensor_readings')[m
+[32m+[m[32m      .select('id, device_id, turbidity_value, water_status, created_at')[m
+[32m+[m[32m      .eq('device_id', deviceId)[m
+[32m+[m[32m      .order('created_at', { ascending: false })[m
+[32m+[m[32m      .order('id', { ascending: false })[m
+[32m+[m[32m      .range(offset, offset + pageSize - 1);[m
+[32m+[m[32m    if (from) query = query.gte('created_at', from);[m
+[32m+[m[32m    if (to) query = query.lte('created_at', to);[m
+[32m+[m[32m    const { data, error } = await query;[m
+[32m+[m[32m    if (error) throw error;[m
+[32m+[m[32m    readings.push(...(data || []));[m
+[32m+[m[32m    if (!data || data.length < pageSize) return readings;[m
+[32m+[m[32m  }[m
+ }[m
+ [m
+ export async function getAlerts() {[m
+[1mdiff --git a/front-end/supabase/functions/receive-sensor-data/index.ts b/front-end/supabase/functions/receive-sensor-data/index.ts[m
+[1mindex 6483b69..c71e2da 100644[m
+[1m--- a/front-end/supabase/functions/receive-sensor-data/index.ts[m
+[1m+++ b/front-end/supabase/functions/receive-sensor-data/index.ts[m
+[36m@@ -13,6 +13,9 @@[m [mconst corsHeaders = {[m
+   "Access-Control-Allow-Methods": "POST, OPTIONS",[m
+ };[m
+ [m
+[32m+[m[32mconst UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;[m
+[32m+[m[32mconst ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;[m
+[32m+[m
+ function jsonResponse(data: object, status = 200) {[m
+   return Response.json(data, {[m
+     status,[m
+[36m@@ -20,6 +23,15 @@[m [mfunction jsonResponse(data: object, status = 200) {[m
+   });[m
+ }[m
+ [m
+[32m+[m[32mfunction equalHexConstantTime(left: string, right: string): boolean {[m
+[32m+[m[32m  if (left.length !== right.length) return false;[m
+[32m+[m[32m  let difference = 0;[m
+[32m+[m[32m  for (let index = 0; index < left.length; index++) {[m
+[32m+[m[32m    difference |= left.charCodeAt(index) ^ right.charCodeAt(index);[m
+[32m+[m[32m  }[m
+[32m+[m[32m  return difference === 0;[m
+[32m+[m[32m}[m
+[32m+[m
+ async function hashSecret(secret: string): Promise<string> {[m
+   const encoded = new TextEncoder().encode(secret.trim());[m
+   const hash = await crypto.subtle.digest("SHA-256", encoded);[m
+[36m@@ -29,15 +41,6 @@[m [masync function hashSecret(secret: string): Promise<string> {[m
+     .join("");[m
+ }[m
+ [m
+[31m-function equalHexConstantTime(a: string, b: string): boolean {[m
+[31m-  if (a.length !== b.length) return false;[m
+[31m-  let difference = 0;[m
+[31m-  for (let index = 0; index < a.length; index++) {[m
+[31m-    difference |= a.charCodeAt(index) ^ b.charCodeAt(index);[m
+[31m-  }[m
+[31m-  return difference === 0;[m
+[31m-}[m
+[31m-[m
+ Deno.serve(async (req) => {[m
+   if (req.method === "OPTIONS") {[m
+     return new Response("ok", { headers: corsHeaders });[m
+[36m@@ -52,7 +55,7 @@[m [mDeno.serve(async (req) => {[m
+     const deviceId = req.headers.get("x-device-id")?.trim();[m
+     const deviceSecret = req.headers.get("x-device-secret")?.trim();[m
+ [m
+[31m-    if (!deviceId || !deviceSecret) {[m
+[32m+[m[32m    if (!deviceId || !deviceSecret || !UUID_V4_RE.test(deviceId)) {[m
+       return jsonResponse({[m
+         error: "Missing device credentials",[m
+       }, 401);[m
+[36m@@ -118,34 +121,29 @@[m [mDeno.serve(async (req) => {[m
+       typeof waterStatus !== "string" ||[m
+       !["Good", "Warning", "Poor"].includes(waterStatus) ||[m
+       typeof readingId !== "string" ||[m
+[31m-      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(readingId) ||[m
+[31m-      (recordedAt !== undefined && (typeof recordedAt !== "string" || !Number.isFinite(Date.parse(recordedAt))))[m
+[32m+[m[32m      !UUID_V4_RE.test(readingId) ||[m
+[32m+[m[32m      (recordedAt !== undefined && ([m
+[32m+[m[32m        typeof recordedAt !== "string" ||[m
+[32m+[m[32m        !ISO_TIMESTAMP_RE.test(recordedAt) ||[m
+[32m+[m[32m        !Number.isFinite(Date.parse(recordedAt))[m
+[32m+[m[32m      ))[m
+     ) {[m
+       return jsonResponse({[m
+         error: "Invalid sensor data",[m
+       }, 400);[m
+     }[m
+ [m
+[31m-    const { error: updateError } = await supabase[m
+[31m-      .from("devices")[m
+[31m-      .update({ is_online: true, last_seen: new Date().toISOString() })[m
+[31m-      .eq("id", deviceId);[m
+[31m-    if (updateError) {[m
+[31m-      console.error("DEVICE UPDATE ERROR:", updateError);[m
+[31m-      return jsonResponse({ error: "Unable to update device status" }, 500);[m
+[31m-    }[m
+[31m-[m
+[31m-    // 6. Save sensor reading. The existing UUID primary key is the replay[m
+[31m-    // idempotency key, so a device can safely retry after a lost response.[m
+[32m+[m[32m    // 6. Save sensor reading. device_reading_id is a UUID idempotency key;[m
+[32m+[m[32m    // the table keeps its generated bigint primary key.[m
+     const { data: inserted, error: insertError } = await supabase[m
+       .from("sensor_readings")[m
+       .upsert({[m
+[31m-        id: readingId,[m
+[32m+[m[32m        device_reading_id: readingId,[m
+         device_id: deviceId,[m
+         turbidity_value: turbidityValue,[m
+         water_status: waterStatus,[m
+         ...(recordedAt ? { created_at: recordedAt } : {}),[m
+[31m-      }, { onConflict: "id", ignoreDuplicates: true })[m
+[32m+[m[32m      }, { onConflict: "device_id,device_reading_id", ignoreDuplicates: true })[m
+       .select("id")[m
+       .maybeSingle();[m
+ [m
+[36m@@ -159,37 +157,70 @@[m [mDeno.serve(async (req) => {[m
+     const isReplay = !inserted;[m
+     if (isReplay) console.info("Acknowledging replayed reading", readingId);[m
+ [m
+[31m-    // 7. Alert only when entering Warning/Poor, rather than making an alert for[m
+[31m-    // every periodic sample that remains in the same unhealthy state.[m
+[32m+[m[32m    const { data: currentReading, error: currentReadingError } = await supabase[m
+[32m+[m[32m      .from("sensor_readings")[m
+[32m+[m[32m      .select("created_at")[m
+[32m+[m[32m      .eq("device_id", deviceId)[m
+[32m+[m[32m      .eq("device_reading_id", readingId)[m
+[32m+[m[32m      .maybeSingle();[m
+[32m+[m
+[32m+[m[32m    if (currentReadingError || !currentReading) {[m
+[32m+[m[32m      console.error("SAVED READING LOOKUP ERROR:", currentReadingError);[m
+[32m+[m[32m      return jsonResponse({ error: "Reading saved; its stored timestamp could not be checked" }, 500);[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // 7. Update device status[m
+[32m+[m[32m    const { error: updateError } = await supabase[m
+[32m+[m[32m      .from("devices")[m
+[32m+[m[32m      .update({[m
+[32m+[m[32m        is_online: true,[m
+[32m+[m[32m        last_seen: new Date().toISOString(),[m
+[32m+[m[32m      })[m
+[32m+[m[32m      .eq("id", deviceId);[m
+[32m+[m
+[32m+[m[32m    if (updateError) {[m
+[32m+[m[32m      console.error("DEVICE UPDATE ERROR:", updateError);[m
+[32m+[m[32m      return jsonResponse({[m
+[32m+[m[32m        error: "Reading saved, but device status update failed",[m
+[32m+[m[32m      }, 500);[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // 8. Create an alert once per transition into Warning/Poor. The alert's[m
+[32m+[m[32m    // device_reading_id is also unique, so a retry can safely finish this step.[m
+     if (waterStatus !== "Good") {[m
+[31m-      const { data: previous } = await supabase[m
+[32m+[m[32m      const { data: previous, error: previousError } = await supabase[m
+         .from("sensor_readings")[m
+         .select("water_status")[m
+         .eq("device_id", deviceId)[m
+[31m-        .neq("id", readingId)[m
+[32m+[m[32m        .lt("created_at", currentReading.created_at)[m
+         .order("created_at", { ascending: false })[m
+         .limit(1)[m
+         .maybeSingle();[m
+ [m
+[32m+[m[32m      if (previousError) {[m
+[32m+[m[32m        console.error("PREVIOUS READING LOOKUP ERROR:", previousError);[m
+[32m+[m[32m        return jsonResponse({ error: "Reading saved; alert state could not be checked" }, 500);[m
+[32m+[m[32m      }[m
+[32m+[m
+       if (!previous || previous.water_status !== waterStatus) {[m
+[31m-        const severity = waterStatus.toLowerCase();[m
+         const { error: alertError } = await supabase.from("alerts").upsert({[m
+[31m-          id: readingId,[m
+[32m+[m[32m          device_reading_id: readingId,[m
+           device_id: deviceId,[m
+           message: waterStatus === "Poor"[m
+             ? "Turbidity reached the poor water quality range. Check the water and filter."[m
+             : "Turbidity reached the warning range. Monitor the filter and water quality.",[m
+[31m-          severity,[m
+[32m+[m[32m          severity: waterStatus.toLowerCase(),[m
+           is_read: false,[m
+[31m-        }, { onConflict: "id", ignoreDuplicates: true });[m
+[32m+[m[32m        }, { onConflict: "device_id,device_reading_id", ignoreDuplicates: true });[m
+[32m+[m
+         if (alertError) {[m
+[31m-          console.error("ALERT INSERT ERROR:", alertError);[m
+[32m+[m[32m          console.error("ALERT UPSERT ERROR:", alertError);[m
+           return jsonResponse({ error: "Reading saved; alert will be retried" }, 500);[m
+         }[m
+       }[m
+     }[m
+ [m
+[31m-    // 8. Return success[m
+[32m+[m[32m    // 9. Return success[m
+     return jsonResponse({[m
+       success: true,[m
+       duplicate: isReplay,[m
+[1mdiff --git a/front-end/supabase/migrations/202611270001_aquasense_mobile_rls.sql b/front-end/supabase/migrations/202611270001_aquasense_mobile_rls.sql[m
+[1mindex ae0610e..84a1192 100644[m
+[1m--- a/front-end/supabase/migrations/202611270001_aquasense_mobile_rls.sql[m
+[1m+++ b/front-end/supabase/migrations/202611270001_aquasense_mobile_rls.sql[m
+[36m@@ -35,7 +35,9 @@[m [mcreate policy aquasense_app_alerts_mark_read on public.alerts[m
+ -- device_key_hash must never be selectable by the mobile/anon role.[m
+ revoke select on public.devices from anon, public;[m
+ grant select (id, device_name, is_online, last_seen, created_at) on public.devices to anon;[m
+[31m-grant select on public.sensor_readings, public.alerts to anon;[m
+[32m+[m[32mrevoke select on public.sensor_readings, public.alerts from anon, public;[m
+[32m+[m[32mgrant select (id, device_id, turbidity_value, water_status, created_at) on public.sensor_readings to anon;[m
+[32m+[m[32mgrant select (id, device_id, message, severity, is_read, created_at) on public.alerts to anon;[m
+ revoke insert, update, delete on public.devices, public.sensor_readings, public.alerts from anon, public;[m
+ grant update (is_read) on public.alerts to anon;[m
+ [m

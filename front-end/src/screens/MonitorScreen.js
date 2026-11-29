@@ -6,14 +6,15 @@ import Badge from '../components/Badge';
 import TurbidityChart from '../components/TurbidityChart';
 import { colors, getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
-import { formatReading, isBackendConfigured } from '../services/supabase';
+import { formatReading, getDeviceActivity, isBackendConfigured } from '../services/supabase';
 
 export default function MonitorScreen() {
   const { dark } = useTheme();
   const palette = getColors(dark);
-  const { device, readings, loading, error } = useAquasense(10000);
+  const { device, readings, loading, error, lastSyncedAt } = useAquasense();
   const latest = readings[0];
-  const chartData = readings.slice(0, 12).reverse().map((r) => ({ label: new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), value: Number(r.turbidity_value) }));
+  const activity = getDeviceActivity(device, latest);
+  const chartData = readings.slice(0, 12).reverse().map((r) => ({ label: new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), timestamp: r.created_at, value: Number(r.turbidity_value) }));
   const status = latest?.water_status || 'No data';
   return (
     <ScrollView
@@ -34,9 +35,9 @@ export default function MonitorScreen() {
         <View style={styles.titleRow}>
           <View>
             <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Recent Turbidity Readings</Text>
-            <Text style={[styles.cardSub, { color: palette.mutedText }]}>{error || (!isBackendConfigured ? 'App backend configuration required' : 'Updates every 10 seconds')}</Text>
+            <Text style={[styles.cardSub, { color: palette.mutedText }]}>{error || (!isBackendConfigured ? 'App backend configuration required' : `Live · synced ${lastSyncedAt ? lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'connecting…'}`)}</Text>
           </View>
-          <Badge text={device?.is_online ? 'Online' : 'Offline'} tone={device?.is_online ? 'green' : 'red'} style={styles.liveBadge} />
+          <Badge text={activity.isOnline ? 'Online' : 'Offline'} tone={activity.isOnline ? 'green' : 'red'} style={styles.liveBadge} />
         </View>
         <View style={{ marginTop: 10 }}>
           {chartData.length > 1 ? <TurbidityChart data={chartData} /> : <Text style={[styles.cardSub, { color: palette.mutedText }]}>Waiting for at least two readings.</Text>}
@@ -51,11 +52,11 @@ export default function MonitorScreen() {
         </View>
         <View style={styles.infoRow}>
           <Text style={[styles.infoLabel, { color: palette.text }]}>Connection</Text>
-          <Text style={[styles.infoValue, { color: device?.is_online ? colors.accent : '#DC2626' }]}>{device?.is_online ? 'Online' : 'Offline'}</Text>
+          <Text style={[styles.infoValue, { color: activity.isOnline ? colors.accent : '#DC2626' }]}>{activity.isOnline ? 'Online' : latest ? 'No recent data' : 'Waiting for first reading'}</Text>
         </View>
         <View style={styles.infoRow}>
           <Text style={[styles.infoLabel, { color: palette.text }]}>Last server contact</Text>
-          <Text style={[styles.infoValue, { color: palette.text }]}>{device?.last_seen ? new Date(device.last_seen).toLocaleString() : 'Never'}</Text>
+          <Text style={[styles.infoValue, { color: palette.text }]}>{activity.lastSeen ? activity.lastSeen.toLocaleString() : 'No readings received yet'}</Text>
         </View>
       </View>
     </ScrollView>
@@ -85,12 +86,12 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 14,
   },
-  titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  cardTitle: { fontSize: 12, fontWeight: '600', color: colors.text },
-  cardSub: { fontSize: 8, color: colors.muted, marginTop: 2 },
-  liveBadge: { paddingVertical: 1 },
+  titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  cardTitle: { fontSize: 14, fontWeight: '600', color: colors.text },
+  cardSub: { fontSize: 10, color: colors.muted, marginTop: 3, lineHeight: 14 },
+  liveBadge: { paddingVertical: 2, flexShrink: 0 },
 
-  infoRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 14 },
-  infoLabel: { fontSize: 10, color: colors.text },
-  infoValue: { fontSize: 10, color: colors.text },
+  infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginTop: 14 },
+  infoLabel: { flex: 1, fontSize: 12, color: colors.text },
+  infoValue: { flexShrink: 1, fontSize: 12, color: colors.text, textAlign: 'right' },
 });

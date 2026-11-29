@@ -25,6 +25,23 @@
 #define AQUASENSE_BLE_COMMAND_CHAR "7a8e0004-4d3b-4c2a-9f61-425541515345"
 #define AQUASENSE_BLE_STATUS_CHAR "7a8e0005-4d3b-4c2a-9f61-425541515345"
 
+// ===================== TEMPORARY TEST SETTINGS =====================
+// For testing the Supabase connection WITHOUT the sensor and WITHOUT the app's
+// BLE Wi-Fi setup. Set all of these back to the "real use" values when done.
+
+// true  = fake turbidity readings, sent to Supabase (real use: false)
+#define SIMULATE_SENSOR false
+
+// Temporary Wi-Fi (2.4 GHz only, ESP32 can't use 5 GHz).
+// Leave "" to use the Wi-Fi saved through the app over BLE (real use: "").
+#define TEST_WIFI_SSID "DITO"
+#define TEST_WIFI_PASSWORD "jhon12345"
+
+// true = skip server certificate check, so a wrong/missing root CA can't block the test.
+// NOT secure (real use: false).
+#define TEST_INSECURE_TLS true
+// ===================================================================
+
 // Calibration remains disabled until clear/cloudy reference measurements are recorded.
 // To enable: measure raw ADC in clear water and in cloudy water, set the two
 // limits below, then change TURBIDITY_CALIBRATED to true.

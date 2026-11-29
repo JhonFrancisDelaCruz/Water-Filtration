@@ -6,7 +6,7 @@ import Badge from '../components/Badge';
 import TurbidityChart from '../components/TurbidityChart';
 import { colors, getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
-import { formatReading, isBackendConfigured } from '../services/supabase';
+import { formatReading, getDeviceActivity, isBackendConfigured } from '../services/supabase';
 
 const statusTone = (status) => status === 'Good' ? 'green' : status === 'Warning' ? 'yellow' : status === 'Poor' ? 'red' : 'blue';
 
@@ -26,9 +26,10 @@ function SummaryCard({ icon, label, value, badge, tone }) {
 export default function HomeScreen() {
   const { dark } = useTheme();
   const palette = getColors(dark);
-  const { device, readings, loading, error } = useAquasense();
+  const { device, readings, loading, error, lastSyncedAt } = useAquasense();
   const latest = readings[0];
-  const chartData = readings.slice(0, 8).reverse().map((r) => ({ label: new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), value: Number(r.turbidity_value) }));
+  const activity = getDeviceActivity(device, latest);
+  const chartData = readings.slice(0, 8).reverse().map((r) => ({ label: new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), timestamp: r.created_at, value: Number(r.turbidity_value) }));
   const status = latest?.water_status || 'No data';
   return (
     <ScrollView
@@ -46,13 +47,13 @@ export default function HomeScreen() {
       </View>
 
       <View style={styles.row}>
-        <SummaryCard icon="trend" label="Device" value={device?.device_name || 'Aquasense'} badge={device?.is_online ? 'Online' : 'Offline'} tone={device?.is_online ? 'green' : 'red'} />
+        <SummaryCard icon="trend" label="Device" value={device?.device_name || 'Aquasense'} badge={activity.isOnline ? 'Online' : 'Offline'} tone={activity.isOnline ? 'green' : 'red'} />
         <SummaryCard icon="clock" label="Last Reading" value={latest ? new Date(latest.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : loading ? 'Loading' : 'None'} badge={latest ? new Date(latest.created_at).toLocaleDateString() : 'Awaiting data'} tone="blue" />
       </View>
 
       <View style={[styles.chartCard, shadow, { backgroundColor: palette.card }]}>
         <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Recent Turbidity Readings</Text>
-        <Text style={[styles.chartSub, { color: palette.mutedText }]}>{error || (!isBackendConfigured ? 'Set app environment to connect' : `${readings.length} latest readings · raw ADC counts`)}</Text>
+        <Text style={[styles.chartSub, { color: palette.mutedText }]}>{error || (!isBackendConfigured ? 'Set app environment to connect' : `${readings.length} latest readings · live · synced ${lastSyncedAt ? lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'connecting…'}`)}</Text>
         <View style={{ marginTop: 10 }}>
           {chartData.length > 1 ? <TurbidityChart data={chartData} /> : <Text style={[styles.chartSub, { color: palette.mutedText }]}>Waiting for at least two readings.</Text>}
         </View>

@@ -5,6 +5,7 @@ import TurbidityChart from '../components/TurbidityChart';
 import { TOP } from '../components/Header';
 import { colors, getColors, shadow, useTheme } from '../constants/theme';
 import { getReadings, isBackendConfigured } from '../services/supabase';
+import { useAquasense } from '../services/useAquasense';
 
 const PERIODS = ['Day', 'Week', 'Month'];
 function periodStart(period) {
@@ -18,24 +19,63 @@ function periodStart(period) {
 export default function HistoryScreen() {
   const { dark } = useTheme();
   const palette = getColors(dark);
+  const { readings: liveReadings } = useAquasense();
   const [period, setPeriod] = useState('Day');
   const [records, setRecords] = useState([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     let active = true;
-    getReadings({ from: periodStart(period) })
-      .then((rows) => { if (active) { setRecords(rows); setError(''); } })
-      .catch((e) => { if (active) setError(e?.message || 'Could not load reading history.'); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    let fetching = false;
+    const load = async () => {
+      if (fetching) return;
+      fetching = true;
+      try {
+        const rows = await getReadings({ from: periodStart(period) });
+        if (active) { setRecords(rows); setError(''); }
+      } catch (e) {
+        if (active) setError(e?.message || 'Could not load reading history.');
+      } finally {
+        fetching = false;
+        if (active) setLoading(false);
+      }
+    };
+    void load();
+    const timer = setInterval(() => { void load(); }, 60000);
+    return () => { active = false; clearInterval(timer); };
   }, [period]);
+
+  useEffect(() => {
+    const start = Date.parse(periodStart(period));
+    const recent = liveReadings.filter((row) => Date.parse(row.created_at) >= start);
+    if (!recent.length) return;
+    const timer = setTimeout(() => {
+      setRecords((current) => {
+        const merged = new Map(current.map((row) => [String(row.id), row]));
+        for (const row of recent) merged.set(String(row.id), row);
+        if (merged.size === current.length) return current;
+        return [...merged.values()].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [liveReadings, period]);
 
   const ascending = [...records].reverse();
   const values = records.map((r) => Number(r.turbidity_value)).filter(Number.isFinite);
   const average = values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
   const highest = values.length ? Math.max(...values) : null;
-  const graph = ascending.filter((_, index) => index % Math.max(1, Math.ceil(ascending.length / 24)) === 0).slice(-24).map((r) => ({ label: new Date(r.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), value: Number(r.turbidity_value) }));
+  const graphRecords = ascending.length <= 24
+    ? ascending
+    : Array.from({ length: 24 }, (_, index) => ascending[Math.round(index * (ascending.length - 1) / 23)]);
+  const graph = graphRecords.map((r) => {
+    const date = new Date(r.created_at);
+    const label = period === 'Day'
+      ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      : period === 'Week'
+        ? date.toLocaleDateString([], { weekday: 'short' })
+        : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    return { label, timestamp: r.created_at, value: Number(r.turbidity_value) };
+  });
   const visibleRecords = records.slice(0, 500);
 
   return (
@@ -44,7 +84,7 @@ export default function HistoryScreen() {
       <Text style={[styles.subtitle, { color: palette.mutedText }]}>Turbidity measurements · raw ADC counts</Text>
       <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
         <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Date range</Text>
-        <View style={styles.periodRow}>{PERIODS.map((p) => <Pressable key={p} onPress={() => setPeriod(p)} style={[styles.periodBtn, period === p && styles.periodBtnActive, { backgroundColor: period === p ? palette.primary : palette.surface }]}><Text style={[styles.periodText, { color: period === p ? '#fff' : palette.mutedText }]}>{p}</Text></Pressable>)}</View>
+        <View style={styles.periodRow}>{PERIODS.map((p) => <Pressable key={p} onPress={() => setPeriod(p)} accessibilityRole="button" accessibilityState={{ selected: period === p }} style={[styles.periodBtn, period === p && styles.periodBtnActive, { backgroundColor: period === p ? palette.primary : palette.surface }]}><Text style={[styles.periodText, { color: period === p ? '#fff' : palette.mutedText }]}>{p}</Text></Pressable>)}</View>
       </View>
       <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
         <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Turbidity trend</Text>
@@ -69,7 +109,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background }, content: { paddingBottom: 96 },
   title: { marginHorizontal: 12, fontSize: 24, fontWeight: '700', color: '#000' }, subtitle: { marginHorizontal: 12, fontSize: 11, color: colors.text, marginTop: 2 },
   card: { marginHorizontal: 12, marginTop: 12, backgroundColor: colors.card, borderRadius: 16, padding: 14 }, cardTitle: { fontSize: 13, fontWeight: '600', color: colors.text }, cardSub: { fontSize: 11, color: colors.muted, marginTop: 3 },
-  periodRow: { flexDirection: 'row', gap: 12, marginTop: 10 }, periodBtn: { flex: 1, height: 34, borderRadius: 7, backgroundColor: '#E4E4E7', alignItems: 'center', justifyContent: 'center' }, periodBtnActive: { backgroundColor: colors.primary }, periodText: { fontSize: 12, color: colors.muted },
+  periodRow: { flexDirection: 'row', gap: 10, marginTop: 10, alignItems: 'stretch' }, periodBtn: { flex: 1, minWidth: 0, height: 40, paddingHorizontal: 8, borderRadius: 9, backgroundColor: '#E4E4E7', alignItems: 'center', justifyContent: 'center' }, periodBtnActive: { backgroundColor: colors.primary }, periodText: { fontSize: 12, lineHeight: 16, textAlign: 'center', includeFontPadding: false, color: colors.muted },
   row: { flexDirection: 'row', gap: 12, marginHorizontal: 12, marginTop: 12 }, statCard: { flex: 1, backgroundColor: colors.card, borderRadius: 16, padding: 14 }, statLabel: { fontSize: 11, color: colors.text }, statValue: { fontSize: 18, fontWeight: '700', marginTop: 4 },
   tr: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.muted }, td: { fontSize: 11, color: colors.text }, empty: { fontSize: 12, color: colors.muted, paddingVertical: 18 },
 });

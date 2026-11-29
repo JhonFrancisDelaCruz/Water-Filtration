@@ -10,6 +10,7 @@ import MonitorScreen from '../screens/MonitorScreen';
 import SettingsScreen from '../screens/SettingsScreen';
 import WifiConfigScreen from '../screens/WifiConfigScreen';
 import { getColors, ThemeContext } from '../constants/theme';
+import { AquasenseProvider } from '../services/useAquasense';
 
 export default function Index() {
   type Tab = 'home' | 'monitor' | 'history' | 'alerts' | 'settings';
@@ -32,6 +33,7 @@ export default function Index() {
 
   return (
     <ThemeContext.Provider value={{ dark, setDark }}>
+    <AquasenseProvider>
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={dark ? 'light' : 'dark'} />
 
@@ -50,6 +52,7 @@ export default function Index() {
         <BottomNav active={tab} onChange={setTab} />
       )}
     </View>
+    </AquasenseProvider>
     </ThemeContext.Provider>
   );
 }

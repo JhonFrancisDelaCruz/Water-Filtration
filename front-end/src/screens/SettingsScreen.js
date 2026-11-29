@@ -8,7 +8,7 @@ import StatusPill from '../components/StatusPill';
 import { TOP } from '../components/Header';
 import { colors, getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
-import { isBackendConfigured } from '../services/supabase';
+import { getDeviceActivity, isBackendConfigured } from '../services/supabase';
 
 const NOTIFICATIONS = [
   { key: 'turbidity', label: 'High turbidity alerts', sub: 'When readings pass the warning level' },
@@ -18,7 +18,9 @@ const NOTIFICATIONS = [
 ];
 
 export default function SettingsScreen({ onOpenWifi }) {
-  const { device, error } = useAquasense();
+  const { device, readings, error } = useAquasense();
+  const latest = readings[0];
+  const activity = getDeviceActivity(device, latest);
   const [alerts, setAlerts] = useState({ turbidity: true, disconnected: true, sensor: true, restored: false });
   const { dark, setDark } = useTheme();
   const palette = getColors(dark);
@@ -43,13 +45,13 @@ export default function SettingsScreen({ onOpenWifi }) {
         <Row label="Connected device" right={<ValueText>{device?.device_name || 'Aquasense ESP32-S3'}</ValueText>} />
         <Row
           label="Device status"
-          right={<StatusPill text={device?.is_online ? 'Online' : 'Offline'} tone={device?.is_online ? 'green' : 'red'} />}
+          right={<StatusPill text={activity.isOnline ? 'Online' : latest ? 'Offline' : 'Waiting for reading'} tone={activity.isOnline ? 'green' : 'red'} />}
         />
-        <Row label="Last server contact" right={<ValueText>{device?.last_seen ? new Date(device.last_seen).toLocaleString() : 'Never'}</ValueText>} />
+        <Row label="Last server contact" right={<ValueText>{activity.lastSeen ? activity.lastSeen.toLocaleString() : 'No reading received yet'}</ValueText>} />
         <Row label="Device record" right={<ValueText>{device?.id ? `${device.id.slice(0, 8)}…` : 'Not found'}</ValueText>} />
         <Row
           label="Cloud access"
-          right={<StatusPill text={device?.is_online ? 'Receiving data' : 'No recent data'} tone={device?.is_online ? 'green' : 'red'} />}
+          right={<StatusPill text={latest ? 'Readings received' : 'No readings yet'} tone={latest ? 'green' : 'red'} />}
         />
         {(error || !isBackendConfigured) ? <Text style={[styles.note, { color: palette.mutedText }]}>{error || 'Set the Supabase URL, anon key, and device row UUID in front-end/.env.'}</Text> : null}
         <View style={styles.buttons}>

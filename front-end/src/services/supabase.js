@@ -18,11 +18,12 @@ export async function getDeviceSnapshot() {
   if (!supabase) throw new Error('Set the Expo public Supabase URL, anon key, and device ID.');
   const [deviceResult, readingResult] = await Promise.all([
     supabase.from('devices').select('id, device_name, is_online, last_seen, created_at').eq('id', deviceId).maybeSingle(),
-    supabase.from('sensor_readings').select('id, device_id, turbidity_value, water_status, created_at').eq('device_id', deviceId).order('created_at', { ascending: false }).limit(100),
+    supabase.from('sensor_readings').select('id, device_id, turbidity_value, water_status, created_at').eq('device_id', deviceId).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(100),
   ]);
-  if (deviceResult.error) throw deviceResult.error;
   if (readingResult.error) throw readingResult.error;
-  const device = deviceResult.data;
+  // Device metadata is helpful for the online badge, but a failure to read the
+  // devices table must not hide sensor rows that the app can otherwise read.
+  const device = deviceResult.error ? null : deviceResult.data;
   if (device?.last_seen) device.is_online = Date.now() - Date.parse(device.last_seen) < 180000;
   return { device, readings: readingResult.data || [] };
 }
@@ -62,4 +63,16 @@ export async function markAlertRead(alertId) {
 
 export function formatReading(value) {
   return `${Number(value).toLocaleString(undefined, { maximumFractionDigits: 1 })} ADC`;
+}
+
+export function getDeviceActivity(device, latestReading) {
+  const timestamps = [device?.last_seen, latestReading?.created_at]
+    .filter(Boolean)
+    .map((value) => Date.parse(value))
+    .filter(Number.isFinite);
+  const lastSeenMs = timestamps.length ? Math.max(...timestamps) : null;
+  return {
+    lastSeen: lastSeenMs == null ? null : new Date(lastSeenMs),
+    isOnline: lastSeenMs != null && Date.now() - lastSeenMs < 180000,
+  };
 }

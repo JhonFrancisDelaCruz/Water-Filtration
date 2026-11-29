@@ -78,15 +78,16 @@ const int           ADC_RAIL_LOW     = 10;   // at/below = sensor probably disco
 const int           ADC_RAIL_HIGH    = 4085; // at/above = sensor probably disconnected
 
 // ---- Calibration / classification ----
-const bool CALIBRATED            = TURBIDITY_CALIBRATED;
-const bool ADC_HIGHER_IS_CLEARER = ADC_DIRECTION_HIGHER_CLEARER;
-const int  GOOD_LIMIT            = ADC_GOOD_LIMIT;
-const int  POOR_LIMIT            = ADC_POOR_LIMIT;
+// In SIMULATE_SENSOR test mode, built-in demo limits are used so data is sent.
+const bool CALIBRATED            = TURBIDITY_CALIBRATED || SIMULATE_SENSOR;
+const bool ADC_HIGHER_IS_CLEARER = SIMULATE_SENSOR ? true : ADC_DIRECTION_HIGHER_CLEARER;
+const int  GOOD_LIMIT            = SIMULATE_SENSOR ? 2800 : ADC_GOOD_LIMIT;
+const int  POOR_LIMIT            = SIMULATE_SENSOR ? 1800 : ADC_POOR_LIMIT;
 // Higher-is-clearer: adc >= GOOD_LIMIT -> Good, adc >= POOR_LIMIT -> Warning, else Poor
 // Lower-is-clearer : adc <= GOOD_LIMIT -> Good, adc <= POOR_LIMIT -> Warning, else Poor
 
 // ---- Timing ----
-const unsigned long SEND_INTERVAL_MS   = 60000;  // one reading per minute
+const unsigned long SEND_INTERVAL_MS   = 5000;   // queue a fresh reading every five seconds
 const unsigned long RETRY_DELAY_MS     = 15000;
 const unsigned long WIFI_RETRY_MS      = 10000;
 const unsigned long OLED_PERIOD_MS     = 500;
@@ -168,8 +169,15 @@ void setup() {
   savedSsid = prefs.getString("ssid", "");
   savedPassword = prefs.getString("password", "");
 
+  // TEST: a Wi-Fi hardcoded in config.h overrides the BLE-provisioned one (not saved to flash)
+  if (strlen(TEST_WIFI_SSID) > 0) {
+    savedSsid = TEST_WIFI_SSID;
+    savedPassword = TEST_WIFI_PASSWORD;
+    Serial.println("[TEST] Using hardcoded test Wi-Fi from config.h");
+  }
+
   // Mount without formatting so a mount problem cannot erase queued readings.
-  storageOk = LittleFS.begin(false);
+  storageOk = LittleFS.begin(true);
   if (!storageOk) Serial.println("[QUEUE] LittleFS mount failed");
   else if (!LittleFS.exists("/queue")) LittleFS.mkdir("/queue");
 
@@ -191,6 +199,12 @@ void setup() {
     Serial.println("[OLED] init failed - continuing without display");
   }
 
+  if (SIMULATE_SENSOR) {
+    Serial.println("[TEST] SIMULATE_SENSOR is ON: sending FAKE readings. Turn off for real use.");
+  }
+  if (TEST_INSECURE_TLS) {
+    Serial.println("[TEST] TEST_INSECURE_TLS is ON: server certificate is NOT verified. Turn off for real use.");
+  }
   if (!CALIBRATED) {
     Serial.println("[WARN] CALIBRATED = false. Readings are shown but not sent as real data.");
   }
@@ -397,7 +411,7 @@ void serviceBleProvisioning() {
   }
 
   WiFiClientSecure tls;
-  tls.setCACert(SUPABASE_ROOT_CA);
+  if (TEST_INSECURE_TLS) tls.setInsecure(); else tls.setCACert(SUPABASE_ROOT_CA);
   tls.setTimeout(5000);
   const bool tlsOk = tls.connect(supabaseHost, 443);
   tls.stop();
@@ -442,7 +456,13 @@ void readTurbiditySensor() {
   if (now - lastSampleMs < SAMPLE_PERIOD_MS) return;
   lastSampleMs = now;
 
-  sampleBuf[sampleIdx++] = analogRead(SENSOR_PIN);
+  if (SIMULATE_SENSOR) {
+    // Fake reading: slow 5-minute wave between ~500 and ~3500, plus tiny noise
+    float wave = sinf((float)now / 300000.0f * 6.2831853f);
+    sampleBuf[sampleIdx++] = 2000 + (int)(1500.0f * wave) + (int)random(-8, 9);
+  } else {
+    sampleBuf[sampleIdx++] = analogRead(SENSOR_PIN);
+  }
   if (sampleIdx >= NUM_SAMPLES) {
     sampleIdx = 0;
     filterSensorReadings();
@@ -651,7 +671,7 @@ void syncReadingQueue() {
 
 bool sendSensorDataToSupabase(const String& payload) {
   WiFiClientSecure client;   // local object: freed when the function returns
-  client.setCACert(SUPABASE_ROOT_CA);
+  if (TEST_INSECURE_TLS) client.setInsecure(); else client.setCACert(SUPABASE_ROOT_CA);
   client.setTimeout(HTTP_TIMEOUT_MS / 1000);
 
   HTTPClient http;
