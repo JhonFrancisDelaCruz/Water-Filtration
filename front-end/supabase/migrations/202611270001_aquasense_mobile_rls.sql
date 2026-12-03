@@ -41,4 +41,19 @@ grant select (id, device_id, message, severity, is_read, created_at) on public.a
 revoke insert, update, delete on public.devices, public.sensor_readings, public.alerts from anon, public;
 grant update (is_read) on public.alerts to anon;
 
+-- Required for the mobile live-reading subscription. The app also polls as a
+-- fallback, but this publication provides low-latency updates when available.
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'sensor_readings'
+  ) then
+    alter publication supabase_realtime add table public.sensor_readings;
+  end if;
+end;
+$$;
+
 commit;

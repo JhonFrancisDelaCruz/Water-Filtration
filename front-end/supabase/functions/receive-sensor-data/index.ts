@@ -119,7 +119,7 @@ Deno.serve(async (req) => {
       turbidityValue < 0 ||
       turbidityValue > 4095 ||
       typeof waterStatus !== "string" ||
-      !["Good", "Warning", "Poor"].includes(waterStatus) ||
+      !["Good", "Warning", "Poor", "Uncalibrated"].includes(waterStatus) ||
       typeof readingId !== "string" ||
       !UUID_V4_RE.test(readingId) ||
       (recordedAt !== undefined && (
@@ -139,6 +139,7 @@ Deno.serve(async (req) => {
       .from("sensor_readings")
       .upsert({
         device_reading_id: readingId,
+        data_source: "physical_sensor",
         device_id: deviceId,
         turbidity_value: turbidityValue,
         water_status: waterStatus,
@@ -187,11 +188,12 @@ Deno.serve(async (req) => {
 
     // 8. Create an alert once per transition into Warning/Poor. The alert's
     // device_reading_id is also unique, so a retry can safely finish this step.
-    if (waterStatus !== "Good") {
+    if (waterStatus === "Warning" || waterStatus === "Poor") {
       const { data: previous, error: previousError } = await supabase
         .from("sensor_readings")
         .select("water_status")
         .eq("device_id", deviceId)
+        .eq("data_source", "physical_sensor")
         .lt("created_at", currentReading.created_at)
         .order("created_at", { ascending: false })
         .limit(1)
@@ -205,6 +207,7 @@ Deno.serve(async (req) => {
       if (!previous || previous.water_status !== waterStatus) {
         const { error: alertError } = await supabase.from("alerts").upsert({
           device_reading_id: readingId,
+          data_source: "physical_sensor",
           device_id: deviceId,
           message: waterStatus === "Poor"
             ? "Turbidity reached the poor water quality range. Check the water and filter."

@@ -1,0 +1,167 @@
+
+import { createClient } from "@supabase/supabase-js";
+
+const supabase = createClient(
+  Deno.env.get("SUPABASE_URL")!,
+  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+  { auth: { persistSession: false, autoRefreshToken: false } },
+);
+
+const expectedHookSecret = Deno.env.get("EMQX_WEBHOOK_SECRET") || "";
+const expectedDeviceUser = Deno.env.get("EMQX_DEVICE_USERNAME") || "";
+const allowedDeviceId = "4427891b-7a76-4512-b797-d158d8c4e619";
+const allowedTopic = "aquasense/turbidity";
+
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function equalSecret(a: string, b: string) {
+  if (!a || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function respond(data: object, status = 200) {
+  return Response.json(data, {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+Deno.serve(async (request) => {
+  if (request.method !== "POST") {
+    return respond({ error: "Method not allowed" }, 405);
+  }
+
+  if (
+    !expectedHookSecret ||
+    !expectedDeviceUser ||
+    !equalSecret(
+      request.headers.get("x-emqx-webhook-secret") || "",
+      expectedHookSecret,
+    )
+  ) {
+    return respond({ error: "Unauthorized webhook" }, 401);
+  }
+
+  try {
+    const envelope = await request.json();
+
+    const body = typeof envelope?.payload === "string"
+      ? JSON.parse(envelope.payload)
+      : envelope?.payload;
+
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return respond({ error: "Invalid MQTT payload" }, 400);
+    }
+
+    const status = body.water_status;
+    const value = Number(
+      body.raw_adc ?? body.turbidity_value ?? body.turbidity,
+    );
+    const readingId = body.reading_id;
+    const timestamp = body.timestamp ?? body.recorded_at;
+
+    if (
+      envelope?.topic !== allowedTopic ||
+      envelope?.username !== expectedDeviceUser ||
+      body.device_id !== allowedDeviceId ||
+      !UUID_V4_RE.test(readingId || "") ||
+      !Number.isInteger(value) ||
+      value < 0 ||
+      value > 4095 ||
+      !["Good", "Warning", "Poor", "Uncalibrated"].includes(status) ||
+      typeof timestamp !== "string" ||
+      !ISO_TIMESTAMP_RE.test(timestamp) ||
+      !Number.isFinite(Date.parse(timestamp))
+    ) {
+      return respond({ error: "Invalid MQTT sensor event" }, 400);
+    }
+
+    // Preserve the existing production reading_id requirement.
+    // Both identifiers use the same UUID for this sensor event.
+    const { data: inserted, error: insertError } = await supabase
+      .from("sensor_readings")
+      .upsert(
+        {
+          reading_id: readingId,
+          device_reading_id: readingId,
+          data_source: "physical_sensor",
+          device_id: allowedDeviceId,
+          turbidity_value: value,
+          water_status: status,
+          created_at: timestamp,
+        },
+        {
+          onConflict: "device_id,device_reading_id",
+          ignoreDuplicates: true,
+        },
+      )
+      .select("id")
+      .maybeSingle();
+
+    if (insertError) throw insertError;
+
+    const { error: onlineError } = await supabase
+      .from("devices")
+      .update({
+        is_online: true,
+        last_seen: new Date().toISOString(),
+      })
+      .eq("id", allowedDeviceId);
+
+    if (onlineError) throw onlineError;
+
+    // Create an alert only for a newly inserted Warning or Poor reading.
+    if (inserted && (status === "Warning" || status === "Poor")) {
+      const { data: previous, error: previousError } = await supabase
+        .from("sensor_readings")
+        .select("water_status")
+        .eq("device_id", allowedDeviceId)
+        .eq("data_source", "physical_sensor")
+        .lt("created_at", timestamp)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (previousError) throw previousError;
+
+      if (!previous || previous.water_status !== status) {
+        const { error: alertError } = await supabase
+          .from("alerts")
+          .upsert(
+            {
+              device_reading_id: readingId,
+              data_source: "physical_sensor",
+              device_id: allowedDeviceId,
+              message: status === "Poor"
+                ? "Turbidity reached the poor water quality range. Check the water and filter."
+                : "Turbidity reached the warning range. Monitor the filter and water quality.",
+              severity: status.toLowerCase(),
+              is_read: false,
+            },
+            {
+              onConflict: "device_id,device_reading_id",
+              ignoreDuplicates: true,
+            },
+          );
+
+        if (alertError) throw alertError;
+      }
+    }
+
+    return respond({
+      success: true,
+      duplicate: !inserted,
+    });
+  } catch (error) {
+    console.error("MQTT ingest failed", error);
+    return respond(
+      { error: "Could not store sensor event" },
+      500,
+    );
+  }
+});

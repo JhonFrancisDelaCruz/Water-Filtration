@@ -130,4 +130,49 @@ export async function provisionWifi({ ssid, password }, { onStep, isCancelled })
   }
 }
 
+function newOperationId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (token) => {
+    const value = Math.floor(Math.random() * 16);
+    return (token === 'x' ? value : (value & 0x3) | 0x8).toString(16);
+  });
+}
+
+export async function sendFiltrationCycleAction(action, cycleId = '') {
+  if (!['start', 'complete', 'cancel'].includes(action)) throw new Error('Unknown filtration cycle action.');
+  if (action !== 'start' && !cycleId) throw new Error('Select the active cycle first.');
+  let subscription;
+  try {
+    const ble = await getBle();
+    if (!connectedId || !ble.isConnected(connectedId)) await connectDevice();
+    const id = connectedId;
+    subscription = await ble.subscribeToCharacteristic(id, BLE_SERVICE, BLE_STATUS, (_uuid, value) => {
+      statusListener?.(text(value));
+    });
+    const operationId = newOperationId();
+    const command = `CYCLE|${action}|${cycleId}|${operationId}`;
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      const timeout = setTimeout(() => finish(new Error('The ESP32 did not confirm the cycle action.'), true), 30000);
+      const finish = (value, failed = false) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (failed) reject(value);
+        else resolve(value);
+      };
+      statusListener = (message) => {
+        if (message === `CYCLE_OK|${action}`) finish(message);
+        else if (message.startsWith('CYCLE_FAIL|')) finish(new Error(`ESP32 cycle request failed (${message.slice(11)}).`), true);
+      };
+      void ble.writeCharacteristic(id, BLE_SERVICE, BLE_COMMAND, bytes(command), true)
+        .catch((error) => finish(error, true));
+    });
+  } finally {
+    statusListener = null;
+    if (subscription) await subscription.remove();
+    await disconnectDevice();
+  }
+}
+
 let statusListener = null;

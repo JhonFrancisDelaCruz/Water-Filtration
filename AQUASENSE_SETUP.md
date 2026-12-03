@@ -20,10 +20,14 @@ arduino-cli core update-index --additional-urls https://espressif.github.io/ardu
 arduino-cli core install esp32:esp32@4.0.0
 arduino-cli lib install "Adafruit GFX Library"
 arduino-cli lib install "Adafruit SSD1306"
+arduino-cli lib install "PubSubClient"
 Copy-Item Aquasense_ESP32/secrets.h.example Aquasense_ESP32/secrets.h
+Copy-Item Aquasense_ESP32/mqtt_secrets.h.example Aquasense_ESP32/mqtt_secrets.h
 ```
 
-Fill the ignored local `Aquasense_ESP32/secrets.h` with the Supabase Function URL, public/publishable anon key, registered device UUID and device secret. Keep it out of source control and logs. The service-role key belongs only in Supabase-managed function secrets; it must never be put in firmware or the Expo app.
+Fill the ignored local `Aquasense_ESP32/secrets.h` with the Supabase Function URL, public/publishable anon key, registered device UUID and device secret. Fill `mqtt_secrets.h` with a dedicated EMQX publisher username/password and the CA certificate downloaded from this EMQX deployment's Overview page. Keep both local files out of source control and logs. The service-role key belongs only in Supabase-managed function secrets; it must never be put in firmware or the Expo app.
+
+GPIO4, OLED GPIO8/9, and RGB GPIO5/6/7 remain unchanged. The sensor voltage still needs to be measured at GPIO4 before powering/flashing the firmware. The sensor's exact model and supply voltage also remain to be confirmed. Do not flash or operate the analog input until the GPIO4 measurement confirms it stays within ESP32-S3 limits.
 
 The configured FQBN for an ESP32-S3 N16R8 with 16 MB flash, OPI PSRAM and the built-in `huge_app` partition is:
 
@@ -36,7 +40,7 @@ arduino-cli monitor --port COMx --config baudrate=115200
 
 Replace `COMx` with the actual port. `huge_app` includes a SPIFFS-labelled data partition used by Arduino's `LittleFS` mount; the sketch calls `LittleFS.begin(false)` so a mount failure does not format storage. The repository has no custom partition table and does not require another filesystem library. This partition choice does not provide an OTA slot.
 
-Firmware samples GPIO4 with 12-bit ADC reads, configured for ADC_11db, and a trimmed average of 30 samples spaced 20 ms apart. Those are raw ADC counts, not NTU. Rail and spread thresholds are provisional fault checks and need physical validation.
+Firmware samples GPIO4 with 12-bit ADC reads, configured for ADC_11db, and a trimmed average of 30 samples spaced 20 ms apart. Those are raw ADC counts, not NTU. When calibration is disabled, firmware reports the actual ADC count with `Uncalibrated` status; the app must not interpret that as a water-quality or safety classification. Rail and spread thresholds are provisional fault checks and need physical validation.
 
 ### Calibration
 
@@ -52,7 +56,7 @@ npm.cmd ci
 Copy-Item .env.example .env
 ```
 
-Set `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY`, and `EXPO_PUBLIC_AQUASENSE_DEVICE_ID` in the ignored local `.env`. The device id must identify the registered device row. These are public client settings, not a service-role credential. Do not add login or registration; the app is intentionally no-login.
+Set the Supabase settings and the EMQX WebSocket URL/credentials from `.env.example` in the ignored local `.env`. The EMQX account must be a dedicated read-only subscriber authorized only for `aquasense/turbidity`. `EXPO_PUBLIC_*` values are compiled into the app and can be extracted; never put a publisher password, device secret, or service-role key there. Do not add login or registration; the app is intentionally no-login.
 
 ```powershell
 npm.cmd run lint
@@ -62,6 +66,37 @@ npx.cmd expo run:android
 ```
 
 BLE provisioning requires a native development build with the Android BLE permissions and native module; Expo Go is not sufficient. Connect the ESP32 and Android device, grant Bluetooth/nearby-device permissions, choose a Wi-Fi network, and confirm provisioning succeeds. The device reports success only after Wi-Fi connects, system time is synchronized, and the configured Supabase host passes TLS verification.
+
+### MQTT and historical storage
+
+The ESP32 publishes actual ADC readings to `aquasense/turbidity` using MQTT over TLS (`8883`) and the EMQX CA certificate. The mobile app subscribes with MQTT over secure WebSockets (`8084/mqtt`). MQTT.js is supported by React Native; this application still needs a development build because its BLE provisioning module uses native code.
+
+In the EMQX Serverless console:
+
+1. Create separate device-publisher and app-subscriber MQTT users. Add authorization rules allowing the device user to publish only `aquasense/turbidity` and the app user to subscribe only to that topic. Deny their opposite actions and add a final deny-all rule for all other topic operations. Serverless deployments use built-in authorization; custom external authorization is not supported.
+2. Create an HTTP Server data integration connector targeting `https://ljpfhypcsdvodiwuxkmy.supabase.co/functions/v1/receive-mqtt-sensor-data`. Configure header `x-emqx-webhook-secret` with the same high-entropy value stored as the Supabase Function secret `EMQX_WEBHOOK_SECRET`.
+3. Create a rule with SQL `SELECT topic, username, payload FROM "aquasense/turbidity"` and add the HTTP action. Send JSON body `{"topic":"${topic}","username":"${username}","payload":${payload}}`. The function accepts only this topic and the configured device MQTT username, verifies the webhook secret, validates the device ID and reading fields, then writes idempotently to Supabase with `data_source = 'physical_sensor'`.
+4. Set `EMQX_DEVICE_USERNAME` in Supabase Function secrets to the publisher username (not its password). Keep `SUPABASE_SERVICE_ROLE_KEY` only in Supabase-managed secrets. The mobile MQTT username/password are read-only and public-bundle credentials; use the EMQX topic rules to limit their permissions.
+
+Manual filtration-cycle changes require a nearby ESP32 BLE connection. The app sends an encrypted GATT command; the ESP32 calls `manage-filtration-cycle` over verified HTTPS with its device ID and device secret. That Edge Function verifies the device-secret hash and calls database functions that are executable only by `service_role`. Operation UUIDs make retries idempotent. The app never sends or stores the device secret or service-role key.
+
+No production migrations or Edge Functions are applied by these setup steps. Review the three migration files, then explicitly approve a production window before `supabase db push --remote`. Deploy functions only after the migrations succeed and the EMQX integration secrets are configured.
+
+Prepare managed Edge Function secrets locally without putting values in command history:
+
+```powershell
+Copy-Item supabase/.env.production.example supabase/.env.production
+# Edit supabase/.env.production locally; keep the copied file ignored.
+supabase secrets set --env-file supabase/.env.production --project-ref ljpfhypcsdvodiwuxkmy
+```
+
+After explicit production approval and successful migration review:
+
+```powershell
+supabase db push --remote
+supabase functions deploy receive-mqtt-sensor-data --project-ref ljpfhypcsdvodiwuxkmy
+supabase functions deploy manage-filtration-cycle --project-ref ljpfhypcsdvodiwuxkmy
+```
 
 For an Android store build, configure EAS once and build with the repository's chosen production profile:
 
@@ -103,4 +138,4 @@ If the secret may have been exposed, generate a new random secret locally, updat
 
 After wiring has been independently verified, test the sensor voltage at the ESP32 ADC input before connecting it. Confirm it remains within the ESP32-S3 electrical limits through sensor power-up and all operating conditions. Then verify the OLED address/display, RGB polarity/current limiting, ADC stability, Wi-Fi provisioning and HTTPS upload. Use actual measured readings only. Confirm that retrying one captured reading id does not create a second row, that a new id does, and that warning/poor transitions create at most one alert per reading. Check live monitoring, history and alert rendering in the native app.
 
-History fetches the selected period in 1000-row pages for full-period statistics and a sampled trend; the table displays at most the latest 500 rows to keep the screen responsive. Physical hardware and production access are required for the electrical, calibration, end-to-end BLE/TLS, and post-migration validation steps.
+History fetches the selected period in 1000-row pages for full-period statistics and a sampled trend; the table displays at most the latest 500 rows to keep the screen responsive. The mobile live subscription requires `sensor_readings` to be included in `supabase_realtime`; the pending RLS migration adds it when absent. Physical hardware and production access are required for the electrical, calibration, end-to-end BLE/TLS, and post-migration validation steps.

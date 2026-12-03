@@ -25,22 +25,17 @@
 #define AQUASENSE_BLE_COMMAND_CHAR "7a8e0004-4d3b-4c2a-9f61-425541515345"
 #define AQUASENSE_BLE_STATUS_CHAR "7a8e0005-4d3b-4c2a-9f61-425541515345"
 
-// ===================== TEMPORARY TEST SETTINGS =====================
-// For testing the Supabase connection WITHOUT the sensor and WITHOUT the app's
-// BLE Wi-Fi setup. Set all of these back to the "real use" values when done.
+// EMQX Cloud Serverless endpoint. Authentication and CA are local-only values
+// in mqtt_secrets.h; the tracked example contains placeholders only.
+#define AQUASENSE_MQTT_HOST "xcc10f2a.ala.asia-southeast1.emqxsl.com"
+#define AQUASENSE_MQTT_PORT 8883
+#define AQUASENSE_MQTT_TOPIC "aquasense/turbidity"
+#define AQUASENSE_MQTT_PUBLISH_INTERVAL_MS 5000UL
+#define AQUASENSE_MQTT_RECONNECT_INTERVAL_MS 5000UL
 
-// true  = fake turbidity readings, sent to Supabase (real use: false)
-#define SIMULATE_SENSOR false
-
-// Temporary Wi-Fi (2.4 GHz only, ESP32 can't use 5 GHz).
-// Leave "" to use the Wi-Fi saved through the app over BLE (real use: "").
+// Wi-Fi uses credentials provisioned from the mobile app over BLE.
 #define TEST_WIFI_SSID "DITO"
 #define TEST_WIFI_PASSWORD "jhon12345"
-
-// true = skip server certificate check, so a wrong/missing root CA can't block the test.
-// NOT secure (real use: false).
-#define TEST_INSECURE_TLS true
-// ===================================================================
 
 // Calibration remains disabled until clear/cloudy reference measurements are recorded.
 // To enable: measure raw ADC in clear water and in cloudy water, set the two

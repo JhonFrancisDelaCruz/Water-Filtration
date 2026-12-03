@@ -1,9 +1,10 @@
-// Aquasense - ESP32-S3 turbidity monitor -> Supabase
+// AquaSense - ESP32-S3 turbidity monitor -> EMQX Cloud -> Supabase integration
 // Sensor values are RAW ADC counts (0-4095), NOT NTU.
 
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#include <PubSubClient.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -15,6 +16,7 @@
 
 #include "config.h"
 #include "secrets.h"
+#include "mqtt_secrets.h"  // Local-only credentials and verified EMQX CA; never commit this file.
 
 // Root CA certificate used to verify the Supabase server.
 // IMPORTANT: paste your ORIGINAL, unmodified PEM between the markers below.
@@ -78,11 +80,10 @@ const int           ADC_RAIL_LOW     = 10;   // at/below = sensor probably disco
 const int           ADC_RAIL_HIGH    = 4085; // at/above = sensor probably disconnected
 
 // ---- Calibration / classification ----
-// In SIMULATE_SENSOR test mode, built-in demo limits are used so data is sent.
-const bool CALIBRATED            = TURBIDITY_CALIBRATED || SIMULATE_SENSOR;
-const bool ADC_HIGHER_IS_CLEARER = SIMULATE_SENSOR ? true : ADC_DIRECTION_HIGHER_CLEARER;
-const int  GOOD_LIMIT            = SIMULATE_SENSOR ? 2800 : ADC_GOOD_LIMIT;
-const int  POOR_LIMIT            = SIMULATE_SENSOR ? 1800 : ADC_POOR_LIMIT;
+const bool CALIBRATED            = TURBIDITY_CALIBRATED;
+const bool ADC_HIGHER_IS_CLEARER = ADC_DIRECTION_HIGHER_CLEARER;
+const int  GOOD_LIMIT            = ADC_GOOD_LIMIT;
+const int  POOR_LIMIT            = ADC_POOR_LIMIT;
 // Higher-is-clearer: adc >= GOOD_LIMIT -> Good, adc >= POOR_LIMIT -> Warning, else Poor
 // Lower-is-clearer : adc <= GOOD_LIMIT -> Good, adc <= POOR_LIMIT -> Warning, else Poor
 
@@ -99,10 +100,14 @@ const int           HTTP_TIMEOUT_MS    = 5000;
 
 Adafruit_SSD1306 display(128, 64, &Wire, -1);
 Preferences prefs;
+WiFiClientSecure mqttTls;
+PubSubClient mqttClient(mqttTls);
 BLECharacteristic bleStatus;
 bool bleStatusReady = false;
 String pendingSsid, pendingPassword;
 volatile bool wifiConfigRequested = false;
+String pendingCycleCommand;
+volatile bool cycleCommandRequested = false;
 bool provisioningActive = false;
 unsigned long provisioningStartedMs = 0;
 unsigned long lastProvisionTlsCheckMs = 0;
@@ -123,6 +128,7 @@ const char* invalidWhy   = "Starting";
 bool wasConnected = false;
 bool timeSyncStarted = false;
 unsigned long lastWifiAttemptMs = 0;
+unsigned long lastMqttAttemptMs = 0;
 
 bool firstSendDue = true;
 unsigned long lastCycleMs = 0;
@@ -136,6 +142,7 @@ unsigned long lastOledMs = 0;
 void connectWiFi();
 void startBleProvisioning();
 void serviceBleProvisioning();
+void serviceCycleCommand();
 void notifyBleStatus(const String& message);
 void checkWiFiConnection();
 void readTurbiditySensor();
@@ -145,8 +152,6 @@ void updateOLED();
 void setRgbColor(uint8_t r, uint8_t g, uint8_t b);
 void updateRgbStatus();
 void handleSendSchedule();
-bool sendSensorDataToSupabase(const String& payload);
-bool handleSupabaseResponse(int code, const String& body);
 bool isTimeSynced();
 bool getSupabaseHost(char* host, size_t hostSize);
 String makeReadingId();
@@ -177,7 +182,7 @@ void setup() {
   }
 
   // Mount without formatting so a mount problem cannot erase queued readings.
-  storageOk = LittleFS.begin(true);
+  storageOk = LittleFS.begin(false);
   if (!storageOk) Serial.println("[QUEUE] LittleFS mount failed");
   else if (!LittleFS.exists("/queue")) LittleFS.mkdir("/queue");
 
@@ -185,6 +190,15 @@ void setup() {
 
   analogReadResolution(12);
   analogSetPinAttenuation(SENSOR_PIN, ADC_11db);
+
+  mqttClient.setServer(AQUASENSE_MQTT_HOST, AQUASENSE_MQTT_PORT);
+  mqttClient.setKeepAlive(30);
+  mqttClient.setSocketTimeout(3);
+  mqttClient.setBufferSize(512);
+  if (strlen(AQUASENSE_MQTT_CA_CERT) > 0) {
+    mqttTls.setCACert(AQUASENSE_MQTT_CA_CERT);
+    mqttTls.setTimeout(3);
+  }
 
   Wire.begin(SDA_PIN, SCL_PIN);
   if (display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
@@ -199,15 +213,7 @@ void setup() {
     Serial.println("[OLED] init failed - continuing without display");
   }
 
-  if (SIMULATE_SENSOR) {
-    Serial.println("[TEST] SIMULATE_SENSOR is ON: sending FAKE readings. Turn off for real use.");
-  }
-  if (TEST_INSECURE_TLS) {
-    Serial.println("[TEST] TEST_INSECURE_TLS is ON: server certificate is NOT verified. Turn off for real use.");
-  }
-  if (!CALIBRATED) {
-    Serial.println("[WARN] CALIBRATED = false. Readings are shown but not sent as real data.");
-  }
+  if (!CALIBRATED) Serial.println("[INFO] Calibration is unset; raw ADC values will be reported as Uncalibrated.");
   if (savedSsid.length()) connectWiFi();
   else Serial.println("[WIFI] Not configured. Open Settings in the app to provision Wi-Fi over BLE.");
 }
@@ -216,6 +222,9 @@ void loop() {
   readTurbiditySensor();
   checkWiFiConnection();
   serviceBleProvisioning();
+  serviceCycleCommand();
+  maintainMqttConnection();
+  if (mqttClient.connected()) mqttClient.loop();
   handleSendSchedule();
   syncReadingQueue();
   updateOLED();
@@ -333,7 +342,12 @@ void startBleProvisioning() {
     BLEPermission::WriteEncrypted
   );
   command.onWrite([](BLECharacteristic& chr, const BLEConnInfo& conn) {
-    if (chr.getStringValue() == "CONNECT") wifiConfigRequested = true;
+    const String value = chr.getStringValue();
+    if (value == "CONNECT") wifiConfigRequested = true;
+    else if (value.startsWith("CYCLE|") && !cycleCommandRequested) {
+      pendingCycleCommand = value;
+      cycleCommandRequested = true;
+    }
   });
 
   bleStatus = service.createCharacteristic(
@@ -411,7 +425,7 @@ void serviceBleProvisioning() {
   }
 
   WiFiClientSecure tls;
-  if (TEST_INSECURE_TLS) tls.setInsecure(); else tls.setCACert(SUPABASE_ROOT_CA);
+  tls.setCACert(SUPABASE_ROOT_CA);
   tls.setTimeout(5000);
   const bool tlsOk = tls.connect(supabaseHost, 443);
   tls.stop();
@@ -427,6 +441,67 @@ void serviceBleProvisioning() {
     wasConnected = false;            // lets checkWiFiConnection() start NTP
     notifyBleStatus("OK");
     Serial.println("[BLE] Wi-Fi and verified HTTPS provisioned and saved");
+  }
+}
+
+void serviceCycleCommand() {
+  if (!cycleCommandRequested) return;
+  cycleCommandRequested = false;
+  if (WiFi.status() != WL_CONNECTED) {
+    notifyBleStatus("CYCLE_FAIL|WIFI");
+    return;
+  }
+
+  const String command = pendingCycleCommand;
+  pendingCycleCommand = "";
+  const int first = command.indexOf('|');
+  const int second = command.indexOf('|', first + 1);
+  const int third = command.indexOf('|', second + 1);
+  if (first < 0 || second < 0 || third < 0) {
+    notifyBleStatus("CYCLE_FAIL|COMMAND");
+    return;
+  }
+  const String action = command.substring(first + 1, second);
+  const String cycleId = command.substring(second + 1, third);
+  const String operationId = command.substring(third + 1);
+  if ((action != "start" && action != "complete" && action != "cancel") || operationId.length() != 36 ||
+      (action != "start" && cycleId.length() != 36)) {
+    notifyBleStatus("CYCLE_FAIL|COMMAND");
+    return;
+  }
+
+  WiFiClientSecure client;
+  client.setCACert(SUPABASE_ROOT_CA);
+  client.setTimeout(HTTP_TIMEOUT_MS / 1000);
+  HTTPClient http;
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(HTTP_TIMEOUT_MS);
+  String url = SUPABASE_FUNCTION_URL;
+  const int lastSlash = url.lastIndexOf('/');
+  if (lastSlash < 0) {
+    notifyBleStatus("CYCLE_FAIL|URL");
+    return;
+  }
+  url = url.substring(0, lastSlash + 1) + "manage-filtration-cycle";
+  if (!http.begin(client, url)) {
+    notifyBleStatus("CYCLE_FAIL|NETWORK");
+    return;
+  }
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
+  http.addHeader("x-device-id", AQUASENSE_DEVICE_ID);
+  http.addHeader("x-device-secret", AQUASENSE_DEVICE_SECRET);
+  String body = "{\"action\":\"" + action + "\",\"operation_id\":\"" + operationId + "\"";
+  if (action != "start") body += ",\"cycle_id\":\"" + cycleId + "\"";
+  body += "}";
+  const int code = http.POST((uint8_t*)body.c_str(), body.length());
+  http.end();
+  if (code == 200) {
+    notifyBleStatus("CYCLE_OK|" + action);
+    Serial.printf("[CYCLE] %s confirmed by server\n", action.c_str());
+  } else {
+    notifyBleStatus("CYCLE_FAIL|HTTP" + String(code));
+    Serial.printf("[CYCLE] Server rejected %s (HTTP %d)\n", action.c_str(), code);
   }
 }
 
@@ -456,13 +531,7 @@ void readTurbiditySensor() {
   if (now - lastSampleMs < SAMPLE_PERIOD_MS) return;
   lastSampleMs = now;
 
-  if (SIMULATE_SENSOR) {
-    // Fake reading: slow 5-minute wave between ~500 and ~3500, plus tiny noise
-    float wave = sinf((float)now / 300000.0f * 6.2831853f);
-    sampleBuf[sampleIdx++] = 2000 + (int)(1500.0f * wave) + (int)random(-8, 9);
-  } else {
-    sampleBuf[sampleIdx++] = analogRead(SENSOR_PIN);
-  }
+  sampleBuf[sampleIdx++] = analogRead(SENSOR_PIN);
   if (sampleIdx >= NUM_SAMPLES) {
     sampleIdx = 0;
     filterSensorReadings();
@@ -504,9 +573,9 @@ void filterSensorReadings() {
 
 // ===================== CLASSIFICATION =====================
 
-// Returns "Good", "Warning", "Poor" (or "Calibrate" if not calibrated).
+// Returns a calibrated threshold status or explicitly Uncalibrated.
 const char* classifyWaterQuality(int adc) {
-  if (!CALIBRATED) return "Calibrate";
+  if (!CALIBRATED) return "Uncalibrated";
   if (ADC_HIGHER_IS_CLEARER) {
     if (adc >= GOOD_LIMIT) return "Good";
     if (adc >= POOR_LIMIT) return "Warning";
@@ -568,10 +637,10 @@ void handleSendSchedule() {
   if (firstSendDue || now - lastCycleMs >= SEND_INTERVAL_MS) {
     lastCycleMs = now;
     firstSendDue = false;
-    if (!CALIBRATED) {
-      cloudMsg = "Calibrate first";
+    if (!isTimeSynced()) {
+      cloudMsg = "Waiting for time";
       lastSendOk = false;
-      Serial.println("[QUEUE] Not storing/sending readings until calibration is confirmed");
+      Serial.println("[MQTT] Waiting for NTP before timestamping a reading");
     } else if (!latestValid) {
       cloudMsg = "Waiting valid";
       lastSendOk = false;
@@ -612,16 +681,16 @@ bool enqueueReading() {
   if (count >= 500) { Serial.println("[QUEUE] Capacity reached (500 readings)"); return false; }
 
   String id = makeReadingId();
-  String payload = "{\"reading_id\":\"" + id + "\",\"turbidity_value\":" + String(latestAdc) + ",\"water_status\":\"" + classifyWaterQuality(latestAdc) + "\"";
-  if (isTimeSynced()) {
-    time_t epoch = time(nullptr);
-    struct tm utc;
-    gmtime_r(&epoch, &utc);
-    char stamp[25];
-    strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &utc);
-    payload += ",\"recorded_at\":\"" + String(stamp) + "\"";
-  }
-  payload += "}";
+  time_t epoch = time(nullptr);
+  struct tm utc;
+  gmtime_r(&epoch, &utc);
+  char stamp[25];
+  strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  String payload = "{\"device\":\"ESP32-S3\",\"device_id\":\"" + String(AQUASENSE_DEVICE_ID) +
+    "\",\"reading_id\":\"" + id + "\",\"timestamp\":\"" + String(stamp) +
+    "\",\"recorded_at\":\"" + String(stamp) + "\",\"turbidity\":" + String(latestAdc) +
+    ",\"raw_adc\":" + String(latestAdc) + ",\"turbidity_value\":" + String(latestAdc) +
+    ",\"water_status\":\"" + classifyWaterQuality(latestAdc) + "\"}";
   const uint32_t sequence = prefs.getUInt("sequence", 0) + 1;
   prefs.putUInt("sequence", sequence);
   char path[48];
@@ -636,7 +705,7 @@ bool enqueueReading() {
 void syncReadingQueue() {
   if (!storageOk) return;
   const unsigned long now = millis();
-  if (now < nextQueueAttemptMs || WiFi.status() != WL_CONNECTED || !isTimeSynced()) return;
+  if (now < nextQueueAttemptMs || WiFi.status() != WL_CONNECTED || !isTimeSynced() || !mqttClient.connected()) return;
   File dir = LittleFS.open("/queue");
   if (!dir || !dir.isDirectory()) return;
   String oldest;
@@ -653,60 +722,41 @@ void syncReadingQueue() {
   if (!record) { nextQueueAttemptMs = now + RETRY_DELAY_MS; return; }
   String payload = record.readString();
   record.close();
-  cloudMsg = "Syncing queue";
+  cloudMsg = "Publishing MQTT";
   updateOLED();
-  if (sendSensorDataToSupabase(payload)) {
+  if (mqttClient.publish(AQUASENSE_MQTT_TOPIC, payload.c_str(), false)) {
     LittleFS.remove(oldest);
     lastSendOk = true;
     lastSuccessMs = millis();
-    cloudMsg = "Sent OK";
+    cloudMsg = "MQTT sent";
     nextQueueAttemptMs = millis() + 250;
-    Serial.printf("[QUEUE] Uploaded and removed %s\n", oldest.c_str());
+    Serial.printf("[MQTT] Published and removed %s\n", oldest.c_str());
   } else {
     lastSendOk = false;
     nextQueueAttemptMs = millis() + RETRY_DELAY_MS;
-    Serial.printf("[QUEUE] Upload failed; retained %s for retry\n", oldest.c_str());
+    Serial.printf("[MQTT] Publish failed; retained %s for retry\n", oldest.c_str());
   }
 }
 
-bool sendSensorDataToSupabase(const String& payload) {
-  WiFiClientSecure client;   // local object: freed when the function returns
-  if (TEST_INSECURE_TLS) client.setInsecure(); else client.setCACert(SUPABASE_ROOT_CA);
-  client.setTimeout(HTTP_TIMEOUT_MS / 1000);
-
-  HTTPClient http;
-  http.setConnectTimeout(HTTP_TIMEOUT_MS);
-  http.setTimeout(HTTP_TIMEOUT_MS);
-
-  if (!http.begin(client, SUPABASE_FUNCTION_URL)) {
-    Serial.println("[SUPABASE] http.begin failed");
-    cloudMsg = "Begin failed";
-    return false;
+void maintainMqttConnection() {
+  if (mqttClient.connected() || WiFi.status() != WL_CONNECTED) return;
+  const unsigned long now = millis();
+  if (now - lastMqttAttemptMs < AQUASENSE_MQTT_RECONNECT_INTERVAL_MS) return;
+  lastMqttAttemptMs = now;
+  if (!strlen(AQUASENSE_MQTT_USERNAME) || !strlen(AQUASENSE_MQTT_PASSWORD) ||
+      !strstr(AQUASENSE_MQTT_CA_CERT, "BEGIN CERTIFICATE") ||
+      strstr(AQUASENSE_MQTT_CA_CERT, "REPLACE WITH")) {
+    cloudMsg = "MQTT config missing";
+    Serial.println("[MQTT] Configure username, password, and broker CA in mqtt_secrets.h");
+    return;
   }
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
-  http.addHeader("x-device-id", AQUASENSE_DEVICE_ID);
-  http.addHeader("x-device-secret", AQUASENSE_DEVICE_SECRET);
-
-  int code = http.POST((uint8_t*)payload.c_str(), payload.length());
-  String body = (code > 0) ? http.getString() : http.errorToString(code);
-  http.end();
-
-  return handleSupabaseResponse(code, body);
-}
-
-bool handleSupabaseResponse(int code, const String& body) {
-  Serial.printf("[SUPABASE] HTTP code: %d\n", code);
-  Serial.printf("[SUPABASE] Response: %s\n", body.substring(0, 200).c_str());
-
-  if (code == 200 || code == 201) {
-    Serial.println("[SUPABASE] Success");
-    return true;
+  String clientId = "Aquasense-" + String(AQUASENSE_DEVICE_ID).substring(0, 8);
+  Serial.printf("[MQTT] Connecting to %s:%d\n", AQUASENSE_MQTT_HOST, AQUASENSE_MQTT_PORT);
+  if (mqttClient.connect(clientId.c_str(), AQUASENSE_MQTT_USERNAME, AQUASENSE_MQTT_PASSWORD)) {
+    cloudMsg = "MQTT connected";
+    Serial.println("[MQTT] TLS connection established");
+  } else {
+    cloudMsg = "MQTT reconnecting";
+    Serial.printf("[MQTT] Connect failed, state=%d\n", mqttClient.state());
   }
-  if (code < 0)                         cloudMsg = "Conn error";
-  else if (code == 401 || code == 403)  cloudMsg = "Auth fail";
-  else if (code == 400)                 cloudMsg = "Bad data";
-  else                                  cloudMsg = "HTTP " + String(code);
-  Serial.printf("[SUPABASE] Failed: %s\n", cloudMsg.c_str());
-  return false;
 }

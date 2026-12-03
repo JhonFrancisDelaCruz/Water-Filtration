@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { View, Text, ScrollView, Switch, Pressable, StyleSheet } from 'react-native';
 import Card from '../components/Card';
 import Row, { ValueText } from '../components/Row';
@@ -8,6 +9,7 @@ import StatusPill from '../components/StatusPill';
 import { TOP } from '../components/Header';
 import { colors, getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
+import { useMqtt } from '../services/useMqtt';
 import { getDeviceActivity, isBackendConfigured } from '../services/supabase';
 
 const NOTIFICATIONS = [
@@ -17,15 +19,31 @@ const NOTIFICATIONS = [
   { key: 'restored', label: 'Normal condition restored', sub: 'When water returns to normal' },
 ];
 
-export default function SettingsScreen({ onOpenWifi }) {
-  const { device, readings, error } = useAquasense();
-  const latest = readings[0];
-  const activity = getDeviceActivity(device, latest);
+export default function SettingsScreen({ onOpenWifi, onOpenAbout }) {
+  const { device, error } = useAquasense();
+  const { latest, now } = useMqtt();
+  const activity = getDeviceActivity(device, latest, now);
   const [alerts, setAlerts] = useState({ turbidity: true, disconnected: true, sensor: true, restored: false });
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const saved = await AsyncStorage.getItem('aquasense.notification.preferences');
+        if (active && saved) setAlerts((current) => ({ ...current, ...JSON.parse(saved) }));
+      } catch { /* Keep the default notification preferences. */ }
+    };
+    const timer = setTimeout(() => { void load(); }, 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, []);
   const { dark, setDark } = useTheme();
   const palette = getColors(dark);
 
-  const toggle = (key) => setAlerts((a) => ({ ...a, [key]: !a[key] }));
+  const toggle = async (key) => {
+    const next = { ...alerts, [key]: !alerts[key] };
+    setAlerts(next);
+    try { await AsyncStorage.setItem('aquasense.notification.preferences', JSON.stringify(next)); }
+    catch { /* Keep this session's choice if local storage is unavailable. */ }
+  };
 
   return (
     <ScrollView
@@ -106,7 +124,12 @@ export default function SettingsScreen({ onOpenWifi }) {
         </View>
       </Card>
 
-      <Card title="About" icon="info" style={styles.card}>
+      <Card title="About AquaSense" icon="info" style={styles.card}>
+        <Text style={[styles.note, { color: palette.mutedText, marginTop: 0 }]}>Learn about the research project, its features, and the people behind it.</Text>
+        <Pressable onPress={onOpenAbout} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14 }}>
+          <Text style={{ color: palette.link, fontSize: 14, fontWeight: '600' }}>About AquaSense</Text>
+          <Icon name="chevronRight" size={18} color={palette.link} />
+        </Pressable>
         <Row label="App version" right={<ValueText bold={false}>1.0.0</ValueText>} />
         <Row label="Water sensor" right={<ValueText>Turbidity only</ValueText>} />
       </Card>
