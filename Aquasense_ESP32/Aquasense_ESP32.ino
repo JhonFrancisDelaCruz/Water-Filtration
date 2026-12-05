@@ -1,5 +1,4 @@
-// AquaSense - ESP32-S3 turbidity monitor -> EMQX Cloud -> Supabase integration
-// Sensor values are RAW ADC counts (0-4095), NOT NTU.
+// AquaSense - ESP32-S3 analog turbidity monitor -> EMQX Cloud -> Supabase
 
 #include <WiFi.h>
 #include <HTTPClient.h>
@@ -9,18 +8,27 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <time.h>
+#include <ctype.h>
 #include <Preferences.h>
 #include <LittleFS.h>
 #include <BLE.h>
+#include <esp_timer.h>
 #include <esp_system.h>
+#include <psa/crypto.h>
+#include <sys/time.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 #include "config.h"
 #include "secrets.h"
 #include "mqtt_secrets.h"  // Local-only credentials and verified EMQX CA; never commit this file.
+#include "admin_auth_policy.h"
+
+#ifndef AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX
+#define AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX ""
+#endif
 
 // Root CA certificate used to verify the Supabase server.
-// IMPORTANT: paste your ORIGINAL, unmodified PEM between the markers below.
-// (The one in the pasted message had broken line lengths, so it was not copied.)
 static const char SUPABASE_ROOT_CA[] PROGMEM = R"EOF(
 -----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
@@ -68,86 +76,213 @@ const int     RED_PIN    = RGB_RED_PIN;
 const int     GREEN_PIN  = RGB_GREEN_PIN;
 const int     BLUE_PIN   = RGB_BLUE_PIN;
 
-// Set true if your RGB LED is common-anode (LOW = on)
-const bool RGB_COMMON_ANODE = false;
+const bool RGB_COMMON_ANODE = AQUASENSE_RGB_COMMON_ANODE;
 
-// ---- Sampling ----
-const int           NUM_SAMPLES      = 30;   // samples per averaged reading
-const int           TRIM_COUNT       = 3;    // lowest/highest samples discarded
-const unsigned long SAMPLE_PERIOD_MS = 20;   // time between samples
-const int           MAX_SPREAD       = 150;  // above this = "Unstable"
-const int           ADC_RAIL_LOW     = 10;   // at/below = sensor probably disconnected
-const int           ADC_RAIL_HIGH    = 4085; // at/above = sensor probably disconnected
-
-// ---- Calibration / classification ----
-const bool CALIBRATED            = TURBIDITY_CALIBRATED;
-const bool ADC_HIGHER_IS_CLEARER = ADC_DIRECTION_HIGHER_CLEARER;
-const int  GOOD_LIMIT            = ADC_GOOD_LIMIT;
-const int  POOR_LIMIT            = ADC_POOR_LIMIT;
-// Higher-is-clearer: adc >= GOOD_LIMIT -> Good, adc >= POOR_LIMIT -> Warning, else Poor
-// Lower-is-clearer : adc <= GOOD_LIMIT -> Good, adc <= POOR_LIMIT -> Warning, else Poor
+const int NUM_SAMPLES = TURBIDITY_SAMPLE_COUNT;
+const int TRIM_COUNT = TURBIDITY_TRIM_COUNT;
 
 // ---- Timing ----
-const unsigned long SEND_INTERVAL_MS   = 5000;   // queue a fresh reading every five seconds
+const unsigned long SEND_INTERVAL_MS   = AQUASENSE_MQTT_PUBLISH_INTERVAL_MS;
 const unsigned long RETRY_DELAY_MS     = 15000;
 const unsigned long WIFI_RETRY_MS      = 10000;
+const unsigned long WIFI_RETRY_BLE_MS  = 30000;  // back off Wi-Fi scans while BLE live mode is active
 const unsigned long OLED_PERIOD_MS     = 500;
 const unsigned long PROVISION_TIMEOUT_MS = 45000;
 const unsigned long PROVISION_TLS_RETRY_MS = 2500;
+const unsigned long BLE_ADV_RESTART_DELAY_MS = 250;
+const unsigned long BLE_HEARTBEAT_INTERVAL_MS = 10000UL;
 const int           HTTP_TIMEOUT_MS    = 5000;
 
 // ===================== STATE =====================
 
 Adafruit_SSD1306 display(128, 64, &Wire, -1);
 Preferences prefs;
+Preferences adminAuthPrefs;
+SemaphoreHandle_t bleInputMutex = nullptr;
 WiFiClientSecure mqttTls;
 PubSubClient mqttClient(mqttTls);
+
+// BLE characteristics
 BLECharacteristic bleStatus;
+BLECharacteristic bleTurbidity;
+BLECharacteristic bleCycle;
+BLECharacteristic bleMode;
+BLECharacteristic bleAdminChallenge;
+BLECharacteristic bleAdminAuth;
+
+struct AdminCertificate {
+  bool valid = false;
+  uint8_t userId[16] = {};
+  uint8_t publicKeyXY[64] = {};
+  uint64_t notBefore = 0;
+  uint64_t expiresAt = 0;
+};
+
+struct BleAdminPeerState {
+  bool active = false;
+  uint16_t connectionHandle = 0;
+  bool challengeValid = false;
+  bool challengeTrustSyncAccepted = false;
+  String challengeHex;
+  unsigned long challengeStartedMs = 0;
+  bool adminSession = false;
+  uint64_t adminSessionStartedUs = 0;
+  AdminCertificate sessionCertificate;
+  bool cycleAuthorizationValid = false;
+  String cycleCommandHash;
+  String cycleAuthorizationPacket;
+  uint64_t cycleAuthorizationStartedUs = 0;
+  AdminCertificate cycleCertificate;
+  bool authPacketReceiving = false;
+  uint8_t authPacketExpectedIndex = 0;
+  uint8_t authPacketChunkCount = 0;
+  unsigned long authPacketStartedMs = 0;
+  String authPacketBuffer;
+  String authResult = "ADMIN_FAIL|AUTH";
+};
+
+static const size_t BLE_ADMIN_PEER_CAPACITY = 4;
+static const unsigned long BLE_ADMIN_CHALLENGE_TTL_MS = 30000UL;
+static const unsigned long BLE_ADMIN_SESSION_TTL_MS = 600000UL;
+static const unsigned long BLE_ADMIN_CYCLE_TTL_MS = 10000UL;
+static const unsigned long BLE_ADMIN_PACKET_TTL_MS = 20000UL;
+static const uint64_t BLE_ADMIN_OFFLINE_LEASE_SECONDS = 12ULL * 60ULL * 60ULL;
+static const uint64_t BLE_ADMIN_CERT_MAX_LIFETIME_SECONDS = 24ULL * 60ULL * 60ULL;
+static const size_t BLE_ADMIN_PACKET_MAX_BYTES = 4096;
+BleAdminPeerState bleAdminPeers[BLE_ADMIN_PEER_CAPACITY];
+aquasense_admin_auth::Policy currentAdminPolicy = {};
+aquasense_admin_auth::Policy persistedAdminPolicy = {};
+bool persistedAdminPolicyValid = false;
+uint64_t persistedAdminPolicyVersion = 0;
+uint64_t persistedTrustedTimeFloor = 0;
+bool adminAuthStorageReady = false;
+bool trustedAdminTimeValid = false;
+uint64_t trustedAdminTimeAnchorEpoch = 0;
+uint64_t trustedAdminTimeAnchorMicros = 0;
+uint64_t trustedAdminLeaseExpiresAt = 0;
+volatile uint32_t blePairingPasskey = 0;
+volatile unsigned long blePairingPasskeyUntilMs = 0;
+
+// BLE readiness
 bool bleStatusReady = false;
-String pendingSsid, pendingPassword;
-volatile bool wifiConfigRequested = false;
-String pendingCycleCommand;
-volatile bool cycleCommandRequested = false;
+bool bleTurbidityReady = false;
+bool bleCycleReady = false;
+bool bleModeReady = false;
+
+// BLE connection state
+volatile bool bleClientConnected = false;
+volatile bool bleAdvertisingRestartNeeded = false;
+volatile unsigned long bleDisconnectMs = 0;
+volatile bool bleStatePushRequested = false;
+volatile bool bleStatusQueryRequested = false;
+volatile bool bleModePushRequested = false;
+String pendingBleStatusMessage = "";
+bool bleStatusMsgRequested = false;
+volatile unsigned long bleConnectPushMs = 0;
+unsigned long lastBleTurbidityNotifyMs = 0;
+unsigned long lastBleHeartbeatMs = 0;
+bool pendingBlePersistFlag = false;
+
+// Persisted reading information
+String latestPersistReadingId = "";
+unsigned long latestPersistEpoch = 0;
+
+// BLE time synchronization
+volatile unsigned long pendingTimeEpoch = 0;
+volatile bool timeSyncFromBleRequested = false;
+
+// Wi-Fi provisioning
+String pendingSsid;
+String pendingPassword;
+String provisioningSsid;
+String provisioningPassword;
+bool wifiConfigRequested = false;
+bool pendingWifiInputInvalid = false;
 bool provisioningActive = false;
+bool provisioningWifiConnected = false;
 unsigned long provisioningStartedMs = 0;
+unsigned long provisioningWifiConnectedMs = 0;
 unsigned long lastProvisionTlsCheckMs = 0;
+uint8_t provisionTlsAttempts = 0;
+String savedSsid;
+String savedPassword;
+
+// Filtration cycle commands
+String pendingCycleCommand;
+String pendingCycleAuthorization;
+bool cycleCommandRequested = false;
+
+// Storage and connectivity
 unsigned long nextQueueAttemptMs = 0;
-String savedSsid, savedPassword;
 bool oledOk = false;
 bool storageOk = false;
 
-int  sampleBuf[NUM_SAMPLES];
-int  sampleIdx = 0;
+// Local filtration cycle state
+bool localCycleActive = false;
+uint32_t localCycleNumber = 0;
+int localCycleInitialAdc = -1;
+int localCycleFinalAdc = -1;
+unsigned long localCycleStartedEpoch = 0;
+unsigned long localCycleEndedEpoch = 0;
+String localCycleState = "idle";
+String localCycleMode = "offline";
+String localCycleLastStartOpId = "";
+String localCycleLastEndOpId = "";
+
+// Sensor sampling (milliVolts from analogReadMilliVolts)
+int sampleBufAdc[NUM_SAMPLES];
+int sampleBufMv[NUM_SAMPLES];
+uint8_t sampleIdx = 0;
 unsigned long lastSampleMs = 0;
 
-int         latestAdc    = -1;
-int         latestSpread = 0;
-bool        latestValid  = false;
-const char* invalidWhy   = "Starting";
+// Latest sensor reading
+int   latestAdc = -1;          // trimmed mean of raw 12-bit ADC counts
+int   latestSpread = 0;        // spread of the trimmed raw ADC counts
+float latestPinMv = 0.0f;
+float latestSensorV = 0.0f;
+bool  latestValid = false;
+const char* invalidWhy = "Starting";
+const char* latestStatusStr = "Starting";
 
+// Wi-Fi and MQTT state
 bool wasConnected = false;
 bool timeSyncStarted = false;
 unsigned long lastWifiAttemptMs = 0;
 unsigned long lastMqttAttemptMs = 0;
 
+// Reading upload schedule
 bool firstSendDue = true;
 unsigned long lastCycleMs = 0;
 unsigned long lastSuccessMs = 0;
 bool lastSendOk = false;
 String cloudMsg = "Waiting";
 
+// OLED refresh
 unsigned long lastOledMs = 0;
 
 // ===================== FUNCTION DECLARATIONS =====================
 void connectWiFi();
 void startBleProvisioning();
 void serviceBleProvisioning();
+void serviceBleTimeSync();
+void serviceBleAdvertising();
+void serviceBleTurbidity();
 void serviceCycleCommand();
+void loadLocalCycleState();
+void saveLocalCycleState();
+void loadAdminAuthorizationState();
 void notifyBleStatus(const String& message);
+void notifyBleTurbidity(bool includePersistId);
+void notifyBleCycleState(const String& opId = "");
+void notifyBleMode();
 void checkWiFiConnection();
 void readTurbiditySensor();
 void filterSensorReadings();
 const char* classifyWaterQuality(int adc);
+bool isUuidV4(const String& value);
+bool isCompleteQueueRecord(const String& payload);
+void quarantineQueueFile(const String& path);
+void recoverQueueFiles();
 void updateOLED();
 void setRgbColor(uint8_t r, uint8_t g, uint8_t b);
 void updateRgbStatus();
@@ -155,8 +290,9 @@ void handleSendSchedule();
 bool isTimeSynced();
 bool getSupabaseHost(char* host, size_t hostSize);
 String makeReadingId();
-bool enqueueReading();
+bool enqueueReading(const String& readingId, unsigned long epoch);
 void syncReadingQueue();
+void maintainMqttConnection();
 
 // ===================== SETUP / LOOP =====================
 
@@ -173,19 +309,28 @@ void setup() {
   prefs.begin("aquasense", false);
   savedSsid = prefs.getString("ssid", "");
   savedPassword = prefs.getString("password", "");
-
-  // TEST: a Wi-Fi hardcoded in config.h overrides the BLE-provisioned one (not saved to flash)
-  if (strlen(TEST_WIFI_SSID) > 0) {
-    savedSsid = TEST_WIFI_SSID;
-    savedPassword = TEST_WIFI_PASSWORD;
-    Serial.println("[TEST] Using hardcoded test Wi-Fi from config.h");
+  loadLocalCycleState();
+  if (adminAuthPrefs.begin("admin_auth", false)) {
+    adminAuthStorageReady = true;
+    loadAdminAuthorizationState();
+  } else {
+    Serial.println("[BLE AUTH] Could not open Admin authorization storage");
   }
 
   // Mount without formatting so a mount problem cannot erase queued readings.
   storageOk = LittleFS.begin(false);
   if (!storageOk) Serial.println("[QUEUE] LittleFS mount failed");
-  else if (!LittleFS.exists("/queue")) LittleFS.mkdir("/queue");
+  else {
+    if (!LittleFS.exists("/queue") && !LittleFS.mkdir("/queue")) {
+      storageOk = false;
+      Serial.println("[QUEUE] Could not create queue directory");
+    } else {
+      recoverQueueFiles();
+    }
+  }
 
+  bleInputMutex = xSemaphoreCreateMutex();
+  if (!bleInputMutex) Serial.println("[BLE] Input mutex creation failed");
   startBleProvisioning();
 
   analogReadResolution(12);
@@ -193,11 +338,11 @@ void setup() {
 
   mqttClient.setServer(AQUASENSE_MQTT_HOST, AQUASENSE_MQTT_PORT);
   mqttClient.setKeepAlive(30);
-  mqttClient.setSocketTimeout(3);
+  mqttClient.setSocketTimeout(5);
   mqttClient.setBufferSize(512);
   if (strlen(AQUASENSE_MQTT_CA_CERT) > 0) {
     mqttTls.setCACert(AQUASENSE_MQTT_CA_CERT);
-    mqttTls.setTimeout(3);
+    mqttTls.setTimeout(5000);
   }
 
   Wire.begin(SDA_PIN, SCL_PIN);
@@ -213,7 +358,9 @@ void setup() {
     Serial.println("[OLED] init failed - continuing without display");
   }
 
-  if (!CALIBRATED) Serial.println("[INFO] Calibration is unset; raw ADC values will be reported as Uncalibrated.");
+  Serial.printf("[INFO] Analog-only sensor input on GPIO%d; status=%s until configured calibration limits are supplied.\n",
+                SENSOR_PIN, TURBIDITY_CALIBRATED ? "calibrated" : "uncalibrated");
+  Serial.println("[INFO] ADC payloads are raw 12-bit counts; NTU is not inferred.");
   if (savedSsid.length()) connectWiFi();
   else Serial.println("[WIFI] Not configured. Open Settings in the app to provision Wi-Fi over BLE.");
 }
@@ -221,11 +368,14 @@ void setup() {
 void loop() {
   readTurbiditySensor();
   checkWiFiConnection();
+  serviceBleAdvertising();
+  serviceBleTimeSync();
   serviceBleProvisioning();
   serviceCycleCommand();
   maintainMqttConnection();
   if (mqttClient.connected()) mqttClient.loop();
   handleSendSchedule();
+  serviceBleTurbidity();
   syncReadingQueue();
   updateOLED();
   updateRgbStatus();
@@ -259,9 +409,9 @@ void checkWiFiConnection() {
     Serial.println("[WIFI] Disconnected");
   }
 
-  // Retry in the background (but never while BLE provisioning is mid-attempt)
+  const unsigned long retryInterval = bleClientConnected ? WIFI_RETRY_BLE_MS : WIFI_RETRY_MS;
   if (!connected && !provisioningActive && savedSsid.length() &&
-      now - lastWifiAttemptMs >= WIFI_RETRY_MS) {
+      now - lastWifiAttemptMs >= retryInterval) {
     Serial.println("[WIFI] Retrying connection");
     WiFi.disconnect(false, false);
     connectWiFi();
@@ -269,7 +419,7 @@ void checkWiFiConnection() {
 }
 
 bool isTimeSynced() {
-  return time(nullptr) > 1700000000;  // after Nov 2023 = NTP has set the clock
+  return time(nullptr) > 1700000000;
 }
 
 bool getSupabaseHost(char* host, size_t hostSize) {
@@ -286,16 +436,956 @@ bool getSupabaseHost(char* host, size_t hostSize) {
   return true;
 }
 
+void setBleCharacteristicText(BLECharacteristic& chr, const String& value) {
+  chr.setValue(reinterpret_cast<const uint8_t*>(value.c_str()), value.length());
+}
+
 void notifyBleStatus(const String& message) {
   if (!bleStatusReady) return;
-  bleStatus.setValue(message.c_str());
-  bleStatus.notify();
+  setBleCharacteristicText(bleStatus, message);
+  if (bleClientConnected) {
+    bleStatus.notify();
+    Serial.printf("[BLE] Status notification sent: %s\n", message.c_str());
+  }
+}
+
+const char* turbidityBleStatusCode() {
+  if (!latestValid) {
+    if (!strcmp(invalidWhy, "Check sensor")) return "C";
+    if (!strcmp(invalidWhy, "Unstable")) return "X";
+    return "S";
+  }
+  if (!strcmp(latestStatusStr, "Good")) return "G";
+  if (!strcmp(latestStatusStr, "Warning")) return "W";
+  if (!strcmp(latestStatusStr, "Poor")) return "P";
+  return "U";
+}
+
+void notifyBleTurbidity(bool includePersistId) {
+  if (!bleTurbidityReady) return;
+  const unsigned long epoch = includePersistId
+    ? latestPersistEpoch
+    : (isTimeSynced() ? static_cast<unsigned long>(time(nullptr)) : 0UL);
+  String payload = "T|" + String(latestAdc) + "|" + turbidityBleStatusCode() + "|" +
+    String(latestValid ? 1 : 0) + "|" + String(latestSpread) + "|" + String(epoch) + "|";
+  if (includePersistId && latestPersistReadingId.length() == 36) {
+    payload += latestPersistReadingId + "|1";
+  } else {
+    payload += "|0";
+  }
+  setBleCharacteristicText(bleTurbidity, payload);
+  if (bleClientConnected) {
+    bleTurbidity.notify();
+    Serial.printf("[BLE] Turbidity notification sent: %s\n", payload.c_str());
+  }
+}
+
+void notifyBleCycleState(const String& opId) {
+  if (!bleCycleReady) return;
+  const String stateOpId = opId.length() ? opId
+    : (localCycleActive ? localCycleLastStartOpId : localCycleLastEndOpId);
+  String payload = "C|" + localCycleState + "|" + String(localCycleNumber) + "|" +
+    String(localCycleInitialAdc) + "|" + String(localCycleFinalAdc) + "|" +
+    String(localCycleStartedEpoch) + "|" + String(localCycleEndedEpoch) + "|" +
+    stateOpId + "|" + localCycleMode;
+  setBleCharacteristicText(bleCycle, payload);
+  if (bleClientConnected) {
+    bleCycle.notify();
+  }
+}
+
+void loadLocalCycleState() {
+  localCycleActive = prefs.getBool("cyc_act", false);
+  localCycleNumber = prefs.getUInt("cyc_num", 0);
+  localCycleInitialAdc = prefs.getInt("cyc_init", -1);
+  localCycleFinalAdc = prefs.getInt("cyc_fin", -1);
+  localCycleStartedEpoch = prefs.getULong("cyc_st", 0);
+  localCycleEndedEpoch = prefs.getULong("cyc_end", 0);
+  localCycleState = prefs.getString("cyc_st_str", localCycleActive ? "in_progress" : "idle");
+  localCycleMode = prefs.getString("cyc_mode", "offline");
+  localCycleLastStartOpId = prefs.getString("cyc_sop", "");
+  localCycleLastEndOpId = prefs.getString("cyc_eop", "");
+
+  if (localCycleState != "idle" && localCycleState != "in_progress" &&
+      localCycleState != "completed" && localCycleState != "cancelled") {
+    localCycleState = localCycleActive ? "in_progress" : "idle";
+  }
+  localCycleActive = localCycleActive || localCycleState == "in_progress";
+  if (localCycleActive) {
+    localCycleState = "in_progress";
+    if (localCycleNumber == 0) localCycleNumber = 1;
+  }
+  if (localCycleMode != "online" && localCycleMode != "offline") localCycleMode = "offline";
+  if (localCycleInitialAdc < 0 || localCycleInitialAdc > 4095) localCycleInitialAdc = -1;
+  if (localCycleFinalAdc < 0 || localCycleFinalAdc > 4095) localCycleFinalAdc = -1;
+  if (!localCycleLastStartOpId.isEmpty() && !isUuidV4(localCycleLastStartOpId)) {
+    localCycleLastStartOpId = "";
+  }
+  if (!localCycleLastEndOpId.isEmpty() && !isUuidV4(localCycleLastEndOpId)) {
+    localCycleLastEndOpId = "";
+  }
+}
+
+void saveLocalCycleState() {
+  prefs.putBool("cyc_act", localCycleActive);
+  prefs.putUInt("cyc_num", localCycleNumber);
+  prefs.putInt("cyc_init", localCycleInitialAdc);
+  prefs.putInt("cyc_fin", localCycleFinalAdc);
+  prefs.putULong("cyc_st", localCycleStartedEpoch);
+  prefs.putULong("cyc_end", localCycleEndedEpoch);
+  prefs.putString("cyc_st_str", localCycleState);
+  prefs.putString("cyc_mode", localCycleMode);
+  prefs.putString("cyc_sop", localCycleLastStartOpId);
+  prefs.putString("cyc_eop", localCycleLastEndOpId);
+}
+
+void notifyBleMode() {
+  if (!bleModeReady) return;
+  setBleCharacteristicText(bleMode, "M|A");
+  if (bleClientConnected) {
+    bleMode.notify();
+  }
+}
+
+BleAdminPeerState* findBleAdminPeer(uint16_t connectionHandle, bool create) {
+  for (size_t i = 0; i < BLE_ADMIN_PEER_CAPACITY; i++) {
+    if (bleAdminPeers[i].active && bleAdminPeers[i].connectionHandle == connectionHandle) {
+      return &bleAdminPeers[i];
+    }
+  }
+  if (!create) return nullptr;
+  for (size_t i = 0; i < BLE_ADMIN_PEER_CAPACITY; i++) {
+    if (!bleAdminPeers[i].active) {
+      bleAdminPeers[i] = BleAdminPeerState{};
+      bleAdminPeers[i].active = true;
+      bleAdminPeers[i].connectionHandle = connectionHandle;
+      return &bleAdminPeers[i];
+    }
+  }
+  return nullptr;
+}
+
+bool validAdminConnection(const BLEConnInfo& conn) {
+  return conn.isEncrypted() && conn.isAuthenticated() && conn.isBonded();
+}
+
+void clearPeerAdminAuthorization(BleAdminPeerState& peer) {
+  peer.adminSession = false;
+  peer.sessionCertificate = AdminCertificate{};
+  peer.cycleAuthorizationValid = false;
+  peer.cycleCommandHash = "";
+  peer.cycleAuthorizationPacket = "";
+  peer.cycleCertificate = AdminCertificate{};
+}
+
+void clearAllAdminAuthorizationsLocked() {
+  for (size_t i = 0; i < BLE_ADMIN_PEER_CAPACITY; i++) {
+    clearPeerAdminAuthorization(bleAdminPeers[i]);
+  }
+}
+
+bool trustedAdminNowLocked(uint64_t& trustedNow) {
+  if (!trustedAdminTimeValid) return false;
+  const uint64_t nowMicros = static_cast<uint64_t>(esp_timer_get_time());
+  if (!aquasense_admin_auth::deriveTrustedNow(
+        trustedAdminTimeValid,
+        trustedAdminTimeAnchorEpoch,
+        trustedAdminTimeAnchorMicros,
+        nowMicros,
+        trustedAdminLeaseExpiresAt,
+        trustedNow)) {
+    trustedAdminTimeValid = false;
+    clearAllAdminAuthorizationsLocked();
+    return false;
+  }
+  return true;
+}
+
+const char* certificateFailureAtTime(const AdminCertificate& certificate, uint64_t trustedNow) {
+  if (!certificate.valid) return "ADMIN_FAIL|CERT";
+  if (!aquasense_admin_auth::certificateMatchesPolicy(
+        certificate.valid,
+        certificate.userId,
+        certificate.publicKeyXY,
+        currentAdminPolicy)) {
+    return "ADMIN_FAIL|REVOKED";
+  }
+  if (trustedNow < certificate.notBefore) return "ADMIN_FAIL|CERT_NOT_YET_VALID";
+  if (trustedNow >= certificate.expiresAt) return "ADMIN_FAIL|CERT_EXPIRED";
+  return nullptr;
+}
+
+bool certificateCurrentAtTime(const AdminCertificate& certificate, uint64_t trustedNow) {
+  return certificateFailureAtTime(certificate, trustedNow) == nullptr;
+}
+
+bool hasAdminSession(const BLEConnInfo& conn) {
+  if (!validAdminConnection(conn) || !bleInputMutex) return false;
+  bool authorized = false;
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+  BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), false);
+  uint64_t trustedNow = 0;
+  const uint64_t nowMicros = static_cast<uint64_t>(esp_timer_get_time());
+  const bool trustedTimeAvailable = trustedAdminNowLocked(trustedNow);
+  if (peer && peer->adminSession && trustedTimeAvailable &&
+      nowMicros >= peer->adminSessionStartedUs &&
+      nowMicros - peer->adminSessionStartedUs < BLE_ADMIN_SESSION_TTL_MS * 1000ULL &&
+      certificateCurrentAtTime(peer->sessionCertificate, trustedNow)) {
+    authorized = true;
+  } else if (peer) {
+    clearPeerAdminAuthorization(*peer);
+  }
+  xSemaphoreGive(bleInputMutex);
+  return authorized;
+}
+
+bool decodeHex(const String& hex, uint8_t* output, size_t outputLength) {
+  if (hex.length() != outputLength * 2) return false;
+  for (size_t i = 0; i < outputLength; i++) {
+    const char high = hex[i * 2];
+    const char low = hex[i * 2 + 1];
+    const int highValue = high >= '0' && high <= '9' ? high - '0'
+      : high >= 'a' && high <= 'f' ? high - 'a' + 10
+      : high >= 'A' && high <= 'F' ? high - 'A' + 10 : -1;
+    const int lowValue = low >= '0' && low <= '9' ? low - '0'
+      : low >= 'a' && low <= 'f' ? low - 'a' + 10
+      : low >= 'A' && low <= 'F' ? low - 'A' + 10 : -1;
+    if (highValue < 0 || lowValue < 0) return false;
+    output[i] = static_cast<uint8_t>((highValue << 4) | lowValue);
+  }
+  return true;
+}
+
+String encodeHex(const uint8_t* bytes, size_t length) {
+  static const char digits[] = "0123456789abcdef";
+  String result;
+  result.reserve(length * 2);
+  for (size_t i = 0; i < length; i++) {
+    result += digits[bytes[i] >> 4];
+    result += digits[bytes[i] & 0x0f];
+  }
+  return result;
+}
+
+bool decodeBase64Url(const String& encoded, uint8_t* output, size_t capacity, size_t& outputLength) {
+  outputLength = 0;
+  uint32_t accumulator = 0;
+  uint8_t bits = 0;
+  for (size_t i = 0; i < encoded.length(); i++) {
+    const char value = encoded[i];
+    int digit = value >= 'A' && value <= 'Z' ? value - 'A'
+      : value >= 'a' && value <= 'z' ? value - 'a' + 26
+      : value >= '0' && value <= '9' ? value - '0' + 52
+      : value == '-' ? 62 : value == '_' ? 63 : -1;
+    if (digit < 0) return false;
+    accumulator = (accumulator << 6) | static_cast<uint32_t>(digit);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      if (outputLength >= capacity) return false;
+      output[outputLength++] = static_cast<uint8_t>((accumulator >> bits) & 0xff);
+    }
+  }
+  return bits < 6 && (bits == 0 || (accumulator & ((1U << bits) - 1U)) == 0);
+}
+
+bool uuidToBytes(const char* uuid, uint8_t output[16]) {
+  String compact;
+  for (size_t i = 0; uuid[i] != '\0'; i++) {
+    if (uuid[i] != '-') compact += uuid[i];
+  }
+  return compact.length() == 32 && decodeHex(compact, output, 16);
+}
+
+String uuidFromBytes(const uint8_t uuid[16]) {
+  const String compact = encodeHex(uuid, 16);
+  return compact.substring(0, 8) + "-" + compact.substring(8, 12) + "-" +
+    compact.substring(12, 16) + "-" + compact.substring(16, 20) + "-" +
+    compact.substring(20, 32);
+}
+
+uint64_t uint64FromBigEndian(const uint8_t bytes[8]) {
+  uint64_t value = 0;
+  for (size_t i = 0; i < 8; i++) value = (value << 8) | bytes[i];
+  return value;
+}
+
+bool parseUint64Decimal(const String& text, uint64_t& value) {
+  if (text.isEmpty() || text.length() > 19 ||
+      (text.length() > 1 && text[0] == '0')) return false;
+  value = 0;
+  for (size_t i = 0; i < text.length(); i++) {
+    if (text[i] < '0' || text[i] > '9') return false;
+    const uint8_t digit = static_cast<uint8_t>(text[i] - '0');
+    if (value > (UINT64_MAX - digit) / 10ULL) return false;
+    value = value * 10ULL + digit;
+  }
+  return true;
+}
+
+bool verifyP256Signature(
+  const uint8_t publicKeyXY[64],
+  const uint8_t* message,
+  size_t messageLength,
+  const uint8_t signature[64]
+) {
+  uint8_t uncompressedPublicKey[65];
+  uncompressedPublicKey[0] = 0x04;
+  memcpy(uncompressedPublicKey + 1, publicKeyXY, 64);
+
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+  psa_set_key_bits(&attributes, 256);
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_MESSAGE);
+  psa_set_key_algorithm(&attributes, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+
+  psa_key_id_t keyId = 0;
+  const psa_status_t importStatus = psa_import_key(
+    &attributes,
+    uncompressedPublicKey,
+    sizeof(uncompressedPublicKey),
+    &keyId
+  );
+  psa_reset_key_attributes(&attributes);
+  if (importStatus != PSA_SUCCESS) return false;
+
+  const psa_status_t verifyStatus = psa_verify_message(
+    keyId,
+    PSA_ALG_ECDSA(PSA_ALG_SHA_256),
+    message,
+    messageLength,
+    signature,
+    64
+  );
+  psa_destroy_key(keyId);
+  return verifyStatus == PSA_SUCCESS;
+}
+
+bool verifyAdminCertificate(const String& certificate, AdminCertificate& result) {
+  uint8_t decoded[184];
+  size_t decodedLength = 0;
+  if (!decodeBase64Url(certificate, decoded, sizeof(decoded), decodedLength) ||
+      decodedLength != sizeof(decoded) ||
+      memcmp(decoded, "AQASADM2", 8) != 0) {
+    return false;
+  }
+
+  uint8_t expectedDeviceId[16];
+  if (!uuidToBytes(AQUASENSE_DEVICE_ID, expectedDeviceId) ||
+      memcmp(decoded + 8, expectedDeviceId, sizeof(expectedDeviceId)) != 0) {
+    return false;
+  }
+  result.userId[0] = 0;
+  memcpy(result.userId, decoded + 24, sizeof(result.userId));
+  memcpy(result.publicKeyXY, decoded + 40, sizeof(result.publicKeyXY));
+  result.notBefore = uint64FromBigEndian(decoded + 104);
+  result.expiresAt = uint64FromBigEndian(decoded + 112);
+  if (!result.notBefore || result.expiresAt <= result.notBefore ||
+      result.expiresAt - result.notBefore > BLE_ADMIN_CERT_MAX_LIFETIME_SECONDS) {
+    return false;
+  }
+
+  uint8_t serverPublicKeyXY[64];
+  if (!decodeHex(AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX, serverPublicKeyXY, sizeof(serverPublicKeyXY))) {
+    return false;
+  }
+  if (!verifyP256Signature(serverPublicKeyXY, decoded, 120, decoded + 120)) return false;
+  result.valid = true;
+  return true;
+}
+
+bool splitAuthorizationPacket(const String& packet, String* fields, size_t fieldCount) {
+  size_t start = 0;
+  for (size_t i = 0; i < fieldCount; i++) {
+    const int separator = packet.indexOf('|', start);
+    if (i + 1 == fieldCount) {
+      if (separator >= 0) return false;
+      fields[i] = packet.substring(start);
+      return true;
+    }
+    if (separator < 0) return false;
+    fields[i] = packet.substring(start, separator);
+    start = static_cast<size_t>(separator + 1);
+  }
+  return false;
+}
+
+bool bytesAreZero(const uint8_t* bytes, size_t length) {
+  for (size_t i = 0; i < length; i++) {
+    if (bytes[i] != 0) return false;
+  }
+  return true;
+}
+
+String uint64ToDecimal(uint64_t value) {
+  char buffer[21];
+  snprintf(buffer, sizeof(buffer), "%llu", static_cast<unsigned long long>(value));
+  return String(buffer);
+}
+
+String trustedTimeMessage(const String& nonce, uint64_t issuedAt) {
+  String normalizedNonce = nonce;
+  normalizedNonce.toLowerCase();
+  return "AQUASENSE-ADMIN-TIME-V1|" + String(AQUASENSE_DEVICE_ID) +
+    "|" + normalizedNonce + "|" + uint64ToDecimal(issuedAt);
+}
+
+String adminPolicyMessage(
+  const String& nonce,
+  const String& version,
+  const String& adminUserId,
+  const String& publicKeyHex
+) {
+  String normalizedNonce = nonce;
+  String normalizedUserId = adminUserId;
+  String normalizedPublicKeyHex = publicKeyHex;
+  normalizedNonce.toLowerCase();
+  normalizedUserId.toLowerCase();
+  normalizedPublicKeyHex.toLowerCase();
+  return "AQUASENSE-ADMIN-POLICY-V1|" + String(AQUASENSE_DEVICE_ID) +
+    "|" + normalizedNonce + "|" + version + "|" + normalizedUserId +
+    "|" + normalizedPublicKeyHex;
+}
+
+String adminPolicyMessageV2(
+  const String& nonce,
+  const String& version,
+  const String& entries
+) {
+  String normalizedNonce = nonce;
+  String normalizedEntries = entries;
+  normalizedNonce.toLowerCase();
+  normalizedEntries.toLowerCase();
+  return "AQUASENSE-ADMIN-POLICY-V2|" + String(AQUASENSE_DEVICE_ID) +
+    "|" + normalizedNonce + "|" + version + "|" + normalizedEntries;
+}
+
+bool parseAdminPolicyEntries(const String& entries, aquasense_admin_auth::Policy& policy) {
+  policy.count = 0;
+  if (entries.isEmpty()) return true;
+
+  int start = 0;
+  String previousUserId;
+  while (start < entries.length()) {
+    const int separator = entries.indexOf(':', start);
+    if (separator <= start) return false;
+    const int end = entries.indexOf(',', separator + 1);
+    const int entryEnd = end < 0 ? entries.length() : end;
+    const String userId = entries.substring(start, separator);
+    const String keyHex = entries.substring(separator + 1, entryEnd);
+    if (userId.length() != 36 || keyHex.length() != 128 ||
+        policy.count >= aquasense_admin_auth::MAX_ADMIN_KEYS ||
+        (!previousUserId.isEmpty() && previousUserId >= userId)) {
+      return false;
+    }
+
+    aquasense_admin_auth::AdminKey& admin = policy.admins[policy.count];
+    if (!uuidToBytes(userId.c_str(), admin.userId) ||
+        !decodeHex(keyHex, admin.publicKeyXY, sizeof(admin.publicKeyXY))) {
+      return false;
+    }
+    previousUserId = userId;
+    policy.count++;
+    if (end < 0) break;
+    start = end + 1;
+    if (start >= entries.length()) return false;
+  }
+  return policy.count >= 2;
+}
+
+bool verifyServerSignature(const String& message, const String& signatureHex) {
+  uint8_t signature[64];
+  uint8_t serverPublicKeyXY[64];
+  return decodeHex(signatureHex, signature, sizeof(signature)) &&
+    decodeHex(AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX, serverPublicKeyXY, sizeof(serverPublicKeyXY)) &&
+    verifyP256Signature(
+      serverPublicKeyXY,
+      reinterpret_cast<const uint8_t*>(message.c_str()),
+      message.length(),
+      signature);
+}
+
+void loadAdminAuthorizationState() {
+  trustedAdminTimeValid = false;
+  if (!adminAuthStorageReady) return;
+  if (psa_crypto_init() != PSA_SUCCESS) {
+    Serial.println("[BLE AUTH] PSA unavailable; stored Admin policy cannot be verified");
+    return;
+  }
+
+  const String savedState = adminAuthPrefs.getString("state", "");
+  if (savedState.isEmpty()) return;
+
+  String fields[7];
+  if (!splitAuthorizationPacket(savedState, fields, 7)) {
+    Serial.println("[BLE AUTH] Stored Admin policy is invalid; online refresh required");
+    return;
+  }
+
+  const bool version2 = fields[0] == "V2";
+  const size_t versionIndex = version2 ? 1 : 0;
+  const size_t policyIndex = version2 ? 2 : 1;
+  const size_t nonceIndex = version2 ? 3 : 3;
+  const size_t signatureIndex = version2 ? 4 : 4;
+  const size_t issuedAtIndex = version2 ? 5 : 5;
+  const size_t timeSignatureIndex = version2 ? 6 : 6;
+  uint64_t version = 0;
+  uint64_t issuedAt = 0;
+  if (!parseUint64Decimal(fields[versionIndex], version)) {
+    Serial.println("[BLE AUTH] Stored Admin policy version is invalid; online refresh required");
+    return;
+  }
+
+  aquasense_admin_auth::Policy restored = {};
+  restored.valid = true;
+  restored.version = version;
+  String userId;
+  String publicKeyHex;
+  if (version2) {
+    if (!parseAdminPolicyEntries(fields[policyIndex], restored)) {
+      Serial.println("[BLE AUTH] Stored multi-Admin policy is invalid; online refresh required");
+      return;
+    }
+  } else {
+    uint8_t userIdBytes[16];
+    uint8_t publicKeyXY[64];
+    userId = fields[policyIndex];
+    publicKeyHex = fields[2];
+    userId.toLowerCase();
+    publicKeyHex.toLowerCase();
+    if (!uuidToBytes(userId.c_str(), userIdBytes) ||
+        !decodeHex(publicKeyHex, publicKeyXY, sizeof(publicKeyXY))) {
+      Serial.println("[BLE AUTH] Stored Admin identity is invalid; online refresh required");
+      return;
+    }
+    const bool noUser = bytesAreZero(userIdBytes, sizeof(userIdBytes));
+    const bool noKey = bytesAreZero(publicKeyXY, sizeof(publicKeyXY));
+    if (noUser != noKey) {
+      Serial.println("[BLE AUTH] Stored Admin policy fields are inconsistent");
+      return;
+    }
+    if (!noUser) {
+      restored.count = 1;
+      memcpy(restored.admins[0].userId, userIdBytes, sizeof(userIdBytes));
+      memcpy(restored.admins[0].publicKeyXY, publicKeyXY, sizeof(publicKeyXY));
+    }
+  }
+
+  String nonce = fields[nonceIndex];
+  nonce.toLowerCase();
+  uint8_t nonceBytes[16];
+  if (!version || nonce.length() != 32 || !decodeHex(nonce, nonceBytes, sizeof(nonceBytes)) ||
+      !parseUint64Decimal(fields[issuedAtIndex], issuedAt) ||
+      !issuedAt || fields[signatureIndex].length() != 128 ||
+      fields[timeSignatureIndex].length() != 128 ||
+      !verifyServerSignature(
+        version2
+          ? adminPolicyMessageV2(nonce, fields[versionIndex], fields[policyIndex])
+          : adminPolicyMessage(nonce, fields[versionIndex], userId, publicKeyHex),
+        fields[signatureIndex]) ||
+      !verifyServerSignature(trustedTimeMessage(nonce, issuedAt), fields[timeSignatureIndex])) {
+    Serial.println("[BLE AUTH] Stored Admin policy signature failed; online refresh required");
+    return;
+  }
+
+  persistedAdminPolicy = restored;
+  currentAdminPolicy = restored;
+  persistedAdminPolicyValid = true;
+  persistedAdminPolicyVersion = version;
+  persistedTrustedTimeFloor = issuedAt;
+  Serial.printf("[BLE AUTH] Loaded signed Admin policy version %llu; trusted time will require online refresh\n",
+                static_cast<unsigned long long>(version));
+}
+
+bool processTrustedAuthorizationUpdate(
+  const String& packet,
+  const BLEConnInfo& conn,
+  String& result
+) {
+  if (!validAdminConnection(conn)) {
+    result = "ADMIN_FAIL|PAIRING";
+    return false;
+  }
+  const bool version2 = packet.startsWith("TRUST_SYNC_V2|");
+  String fields[8];
+  if (!splitAuthorizationPacket(packet, fields, version2 ? 7 : 8) ||
+      fields[0] != (version2 ? "TRUST_SYNC_V2" : "TRUST_SYNC")) {
+    result = "ADMIN_FAIL|FORMAT";
+    return false;
+  }
+
+  const String nonce = fields[1];
+  const String issuedAtText = fields[2];
+  const String timeSignature = fields[3];
+  const String versionText = fields[4];
+  String adminUserId;
+  String adminPublicKeyHex;
+  const String policyEntries = version2 ? fields[5] : "";
+  const String policySignature = version2 ? fields[6] : fields[7];
+  uint64_t issuedAt = 0;
+  uint64_t version = 0;
+  uint8_t nonceBytes[16];
+  if (nonce.length() != 32 || !decodeHex(nonce, nonceBytes, sizeof(nonceBytes)) ||
+      !parseUint64Decimal(issuedAtText, issuedAt) ||
+      !parseUint64Decimal(versionText, version) || !version ||
+      timeSignature.length() != 128 || policySignature.length() != 128) {
+    result = "ADMIN_FAIL|POLICY";
+    return false;
+  }
+  String normalizedNonce = nonce;
+  normalizedNonce.toLowerCase();
+
+  aquasense_admin_auth::Policy candidate = {};
+  candidate.valid = true;
+  candidate.version = version;
+  String policyMessage;
+  if (version2) {
+    if (!parseAdminPolicyEntries(policyEntries, candidate)) {
+      result = "ADMIN_FAIL|POLICY";
+      return false;
+    }
+    policyMessage = adminPolicyMessageV2(normalizedNonce, versionText, policyEntries);
+  } else {
+    uint8_t userIdBytes[16];
+    uint8_t publicKeyXY[64];
+    adminUserId = fields[5];
+    adminPublicKeyHex = fields[6];
+    adminUserId.toLowerCase();
+    adminPublicKeyHex.toLowerCase();
+    if (!uuidToBytes(adminUserId.c_str(), userIdBytes) ||
+        !decodeHex(adminPublicKeyHex, publicKeyXY, sizeof(publicKeyXY))) {
+      result = "ADMIN_FAIL|POLICY";
+      return false;
+    }
+    const bool noUser = bytesAreZero(userIdBytes, sizeof(userIdBytes));
+    const bool noKey = bytesAreZero(publicKeyXY, sizeof(publicKeyXY));
+    if (noUser != noKey) {
+      result = "ADMIN_FAIL|POLICY";
+      return false;
+    }
+    if (!noUser) {
+      candidate.count = 1;
+      memcpy(candidate.admins[0].userId, userIdBytes, sizeof(userIdBytes));
+      memcpy(candidate.admins[0].publicKeyXY, publicKeyXY, sizeof(publicKeyXY));
+    }
+    policyMessage = adminPolicyMessage(normalizedNonce, versionText, adminUserId, adminPublicKeyHex);
+  }
+
+  if (!verifyServerSignature(trustedTimeMessage(normalizedNonce, issuedAt), timeSignature) ||
+      !verifyServerSignature(policyMessage, policySignature)) {
+    result = "ADMIN_FAIL|SIGNATURE";
+    return false;
+  }
+
+  if (!adminAuthStorageReady || !bleInputMutex) {
+    result = "ADMIN_FAIL|STORAGE";
+    return false;
+  }
+
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+  BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), false);
+  const unsigned long nowMs = millis();
+  const bool challengeMatches = peer && peer->challengeValid &&
+    peer->challengeHex.equalsIgnoreCase(normalizedNonce) &&
+    !peer->challengeTrustSyncAccepted &&
+    nowMs >= peer->challengeStartedMs &&
+    nowMs - peer->challengeStartedMs < BLE_ADMIN_CHALLENGE_TTL_MS;
+  uint64_t currentTrustedNow = 0;
+  const bool hadTrustedClock = trustedAdminNowLocked(currentTrustedNow);
+  const uint64_t nowMicros = static_cast<uint64_t>(esp_timer_get_time());
+  const bool timeDoesNotRollback =
+    aquasense_admin_auth::trustedTimeMayAdvance(
+      issuedAt,
+      persistedTrustedTimeFloor,
+      persistedTrustedTimeFloor != 0) &&
+    (!hadTrustedClock || (issuedAt <= UINT64_MAX - 60 && issuedAt + 60 >= currentTrustedNow));
+  const bool policyDoesNotRollback =
+    aquasense_admin_auth::policyVersionAcceptable(
+      version,
+      candidate,
+      persistedAdminPolicyVersion,
+      persistedAdminPolicyValid,
+      persistedAdminPolicy);
+  const uint64_t leaseExpiresAt = issuedAt <= UINT64_MAX - BLE_ADMIN_OFFLINE_LEASE_SECONDS
+    ? issuedAt + BLE_ADMIN_OFFLINE_LEASE_SECONDS : 0;
+  const uint64_t newAnchorEpoch = hadTrustedClock && currentTrustedNow > issuedAt
+    ? currentTrustedNow : issuedAt;
+
+  if (!challengeMatches || !timeDoesNotRollback || !policyDoesNotRollback ||
+      !leaseExpiresAt || leaseExpiresAt <= newAnchorEpoch) {
+    xSemaphoreGive(bleInputMutex);
+    result = "ADMIN_FAIL|POLICY";
+    return false;
+  }
+
+  const String persistedRecord = version2
+    ? "V2|" + versionText + "|" + policyEntries + "|" + normalizedNonce + "|" +
+      policySignature + "|" + issuedAtText + "|" + timeSignature
+    : versionText + "|" + adminUserId + "|" + adminPublicKeyHex + "|" +
+      normalizedNonce + "|" + policySignature + "|" + issuedAtText + "|" + timeSignature;
+  adminAuthPrefs.putString("state", persistedRecord);
+  if (adminAuthPrefs.getString("state", "") != persistedRecord) {
+    xSemaphoreGive(bleInputMutex);
+    result = "ADMIN_FAIL|STORAGE";
+    return false;
+  }
+
+  const bool policyChanged = !persistedAdminPolicyValid ||
+    !aquasense_admin_auth::samePolicy(candidate, currentAdminPolicy);
+  persistedAdminPolicy = candidate;
+  currentAdminPolicy = candidate;
+  persistedAdminPolicyValid = true;
+  persistedAdminPolicyVersion = version;
+  if (issuedAt > persistedTrustedTimeFloor) persistedTrustedTimeFloor = issuedAt;
+  trustedAdminTimeAnchorEpoch = newAnchorEpoch;
+  trustedAdminTimeAnchorMicros = nowMicros;
+  trustedAdminLeaseExpiresAt = leaseExpiresAt;
+  trustedAdminTimeValid = true;
+  if (policyChanged) {
+    for (size_t i = 0; i < BLE_ADMIN_PEER_CAPACITY; i++) {
+      BleAdminPeerState& other = bleAdminPeers[i];
+      if (other.adminSession &&
+          !aquasense_admin_auth::certificateMatchesPolicy(
+            other.sessionCertificate.valid,
+            other.sessionCertificate.userId,
+            other.sessionCertificate.publicKeyXY,
+            currentAdminPolicy)) {
+        clearPeerAdminAuthorization(other);
+      } else if (other.cycleAuthorizationValid &&
+          !aquasense_admin_auth::certificateMatchesPolicy(
+            other.cycleCertificate.valid,
+            other.cycleCertificate.userId,
+            other.cycleCertificate.publicKeyXY,
+            currentAdminPolicy)) {
+        clearPeerAdminAuthorization(other);
+      }
+    }
+  }
+  const bool challengeAdvanced = aquasense_admin_auth::advanceChallenge(
+    peer->challengeValid,
+    peer->challengeTrustSyncAccepted,
+    true,
+    true,
+    nowMs,
+    peer->challengeStartedMs,
+    BLE_ADMIN_CHALLENGE_TTL_MS);
+  xSemaphoreGive(bleInputMutex);
+  if (!challengeAdvanced) {
+    result = "ADMIN_FAIL|CHALLENGE";
+    return false;
+  }
+
+  struct timeval trustedTime;
+  trustedTime.tv_sec = static_cast<time_t>(issuedAt);
+  trustedTime.tv_usec = 0;
+  settimeofday(&trustedTime, nullptr);
+  result = "ADMIN_OK|TRUST_SYNC";
+  return true;
+}
+
+bool verifyAdminAuthPacket(const String& packet, const BLEConnInfo& conn, String& result) {
+  if (packet.startsWith("TRUST_SYNC|") || packet.startsWith("TRUST_SYNC_V2|")) {
+    return processTrustedAuthorizationUpdate(packet, conn, result);
+  }
+  if (!validAdminConnection(conn)) {
+    result = "ADMIN_FAIL|PAIRING";
+    return false;
+  }
+  const bool isCycle = packet.startsWith("CYCLE_AUTH|");
+  String fields[5];
+  const size_t fieldCount = isCycle ? 5 : 4;
+  if (!splitAuthorizationPacket(packet, fields, fieldCount) ||
+      fields[0] != (isCycle ? "CYCLE_AUTH" : "SESSION_AUTH")) {
+    result = "ADMIN_FAIL|FORMAT";
+    return false;
+  }
+
+  const String nonce = fields[1];
+  const String commandHash = isCycle ? fields[2] : "";
+  const String signatureHex = isCycle ? fields[3] : fields[2];
+  const String certificate = isCycle ? fields[4] : fields[3];
+  uint8_t signature[64];
+  AdminCertificate adminCertificate;
+  if (!decodeHex(signatureHex, signature, sizeof(signature)) ||
+      !verifyAdminCertificate(certificate, adminCertificate)) {
+    result = "ADMIN_FAIL|CERT";
+    return false;
+  }
+
+  uint64_t trustedNow = 0;
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+  const bool trustedTimeAvailable = trustedAdminNowLocked(trustedNow);
+  const char* certificateFailure = trustedTimeAvailable
+    ? certificateFailureAtTime(adminCertificate, trustedNow)
+    : "ADMIN_FAIL|TIME_REQUIRED";
+  if (certificateFailure) {
+    BleAdminPeerState* failedPeer = findBleAdminPeer(conn.getHandle(), false);
+    if (failedPeer) clearPeerAdminAuthorization(*failedPeer);
+  }
+  xSemaphoreGive(bleInputMutex);
+  if (certificateFailure) {
+    result = certificateFailure;
+    return false;
+  }
+
+  String challenge;
+  unsigned long challengeStartedMs = 0;
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+  BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), false);
+  if (peer && peer->challengeValid) {
+    challenge = peer->challengeHex;
+    challengeStartedMs = peer->challengeStartedMs;
+  }
+  xSemaphoreGive(bleInputMutex);
+  if (challenge.isEmpty() || millis() < challengeStartedMs ||
+      millis() - challengeStartedMs >= BLE_ADMIN_CHALLENGE_TTL_MS ||
+      !challenge.equalsIgnoreCase(nonce)) {
+    result = "ADMIN_FAIL|CHALLENGE";
+    return false;
+  }
+
+  String normalizedNonce = nonce;
+  normalizedNonce.toLowerCase();
+  String signedMessage;
+  if (isCycle) {
+    uint8_t ignoredHash[32];
+    if (!decodeHex(commandHash, ignoredHash, sizeof(ignoredHash))) {
+      result = "ADMIN_FAIL|COMMAND";
+      return false;
+    }
+    String normalizedCommandHash = commandHash;
+    normalizedCommandHash.toLowerCase();
+    signedMessage = "AQUASENSE-CYCLE-V1|" + String(AQUASENSE_DEVICE_ID) +
+      "|" + normalizedNonce + "|" + normalizedCommandHash;
+  } else {
+    signedMessage = "AQUASENSE-ADMIN-SESSION-V1|" + String(AQUASENSE_DEVICE_ID) +
+      "|" + normalizedNonce;
+  }
+
+  if (!verifyP256Signature(
+        adminCertificate.publicKeyXY,
+        reinterpret_cast<const uint8_t*>(signedMessage.c_str()),
+        signedMessage.length(),
+        signature)) {
+    result = "ADMIN_FAIL|SIGNATURE";
+    return false;
+  }
+
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+  peer = findBleAdminPeer(conn.getHandle(), false);
+  trustedNow = 0;
+  const bool finalTrustedTimeAvailable = trustedAdminNowLocked(trustedNow);
+  certificateFailure = finalTrustedTimeAvailable
+    ? certificateFailureAtTime(adminCertificate, trustedNow)
+    : "ADMIN_FAIL|TIME_REQUIRED";
+  const unsigned long nowMs = millis();
+  const bool challengeStillValid = peer && peer->challengeValid &&
+    peer->challengeHex.equalsIgnoreCase(nonce) &&
+    nowMs >= peer->challengeStartedMs &&
+    nowMs - peer->challengeStartedMs < BLE_ADMIN_CHALLENGE_TTL_MS &&
+    !certificateFailure;
+  if (challengeStillValid &&
+      aquasense_admin_auth::advanceChallenge(
+        peer->challengeValid,
+        peer->challengeTrustSyncAccepted,
+        false,
+        true,
+        nowMs,
+        peer->challengeStartedMs,
+        BLE_ADMIN_CHALLENGE_TTL_MS)) {
+    if (isCycle) {
+      peer->cycleAuthorizationValid = true;
+      peer->cycleCommandHash = commandHash;
+      peer->cycleCommandHash.toLowerCase();
+      peer->cycleAuthorizationPacket = packet;
+      peer->cycleAuthorizationStartedUs = static_cast<uint64_t>(esp_timer_get_time());
+      peer->cycleCertificate = adminCertificate;
+      peer->authResult = "ADMIN_OK|CYCLE";
+    } else {
+      peer->adminSession = true;
+      peer->adminSessionStartedUs = static_cast<uint64_t>(esp_timer_get_time());
+      peer->sessionCertificate = adminCertificate;
+      peer->authResult = "ADMIN_OK|SESSION";
+    }
+    result = peer->authResult;
+  } else {
+    if (certificateFailure) {
+      if (peer) clearPeerAdminAuthorization(*peer);
+      result = certificateFailure;
+    } else {
+      result = "ADMIN_FAIL|CHALLENGE";
+    }
+  }
+  xSemaphoreGive(bleInputMutex);
+  return challengeStillValid && result.startsWith("ADMIN_OK|");
+}
+
+bool consumeAuthorizedCycleCommand(
+  const BLEConnInfo& conn,
+  const String& command,
+  String& authorizationPacket
+) {
+  uint8_t digest[32];
+  size_t digestLength = 0;
+  if (psa_hash_compute(
+        PSA_ALG_SHA_256,
+        reinterpret_cast<const uint8_t*>(command.c_str()),
+        command.length(),
+        digest,
+        sizeof(digest),
+        &digestLength) != PSA_SUCCESS || digestLength != sizeof(digest)) {
+    return false;
+  }
+  const String commandHash = encodeHex(digest, sizeof(digest));
+  bool authorized = false;
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+  BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), false);
+  uint64_t trustedNow = 0;
+  const uint64_t nowMicros = static_cast<uint64_t>(esp_timer_get_time());
+  const bool trustedTimeAvailable = trustedAdminNowLocked(trustedNow);
+  if (peer && peer->cycleAuthorizationValid && trustedTimeAvailable &&
+      nowMicros >= peer->cycleAuthorizationStartedUs &&
+      nowMicros - peer->cycleAuthorizationStartedUs < BLE_ADMIN_CYCLE_TTL_MS * 1000ULL &&
+      peer->cycleCommandHash == commandHash &&
+      !peer->cycleAuthorizationPacket.isEmpty() &&
+      certificateCurrentAtTime(peer->cycleCertificate, trustedNow) &&
+      validAdminConnection(conn)) {
+    peer->cycleAuthorizationValid = false;
+    peer->cycleCommandHash = "";
+    authorizationPacket = peer->cycleAuthorizationPacket;
+    peer->cycleAuthorizationPacket = "";
+    peer->cycleCertificate = AdminCertificate{};
+    authorized = true;
+  } else if (peer) {
+    peer->cycleAuthorizationValid = false;
+    peer->cycleCommandHash = "";
+    peer->cycleAuthorizationPacket = "";
+    peer->cycleCertificate = AdminCertificate{};
+  }
+  xSemaphoreGive(bleInputMutex);
+  return authorized;
+}
+
+void setAdminAuthResult(const BLEConnInfo& conn, const String& result) {
+  if (!bleInputMutex) return;
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+  BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), true);
+  if (peer) peer->authResult = result;
+  xSemaphoreGive(bleInputMutex);
 }
 
 void startBleProvisioning() {
+  if (!bleInputMutex) {
+    Serial.println("[BLE] Cannot start provisioning without the input mutex");
+    return;
+  }
   BTStatus bleInit = BLE.begin(AQUASENSE_BLE_NAME);
   if (!bleInit) {
     Serial.printf("[BLE] Initialization failed: %s\n", bleInit.toString());
+    return;
+  }
+  if (psa_crypto_init() != PSA_SUCCESS) {
+    Serial.println("[BLE] PSA crypto initialization failed");
     return;
   }
 
@@ -304,13 +1394,68 @@ void startBleProvisioning() {
     Serial.println("[BLE] Security manager unavailable");
     return;
   }
-  security.setAuthenticationMode(true, false, true); // bonded LE Secure Connections
+  security.setIOCapability(BLEIOCapability::DisplayOnly);
+  security.setRandomPassKey();
+  security.regenPassKeyOnConnect(true);
+  security.setAuthenticationMode(true, true, true);
+  security.onPassKeyDisplay([](const BLEConnInfo& conn, uint32_t passkey) {
+    (void)conn;
+    blePairingPasskey = passkey;
+    blePairingPasskeyUntilMs = millis() + 120000UL;
+  });
+  security.onAuthenticationComplete([](const BLEConnInfo& conn, bool success) {
+    blePairingPasskeyUntilMs = 0;
+    if (success) return;
+    if (bleInputMutex) {
+      xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+      BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), false);
+      if (peer) {
+        clearPeerAdminAuthorization(*peer);
+        peer->challengeValid = false;
+        peer->challengeTrustSyncAccepted = false;
+        peer->authPacketReceiving = false;
+        peer->authPacketBuffer = "";
+      }
+      xSemaphoreGive(bleInputMutex);
+    }
+  });
+  security.onAuthorization([](const BLEConnInfo& conn, uint16_t attrHandle, bool isRead) {
+    (void)attrHandle;
+    return !isRead && hasAdminSession(conn);
+  });
 
   BLEServer server = BLE.createServer();
   if (!server) {
     Serial.println("[BLE] Could not create GATT server");
     return;
   }
+
+  server.onConnect([](BLEServer& s, const BLEConnInfo& conn) {
+    (void)s;
+    xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+    findBleAdminPeer(conn.getHandle(), true);
+    xSemaphoreGive(bleInputMutex);
+    bleClientConnected = true;
+    bleAdvertisingRestartNeeded = false;
+    bleStatePushRequested = true;
+    bleConnectPushMs = millis();
+    Serial.printf("[BLE] Client connected: %s (MTU %d)\n", conn.getAddress().toString().c_str(), conn.getMTU());
+  });
+
+  server.onDisconnect([](BLEServer& s, const BLEConnInfo& conn, uint8_t reason) {
+    (void)s;
+    xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+    BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), false);
+    if (peer) *peer = BleAdminPeerState{};
+    xSemaphoreGive(bleInputMutex);
+    bleClientConnected = false;
+    bleStatePushRequested = false;
+    bleStatusQueryRequested = false;
+    bleModePushRequested = false;
+    bleAdvertisingRestartNeeded = true;
+    bleDisconnectMs = millis();
+    Serial.printf("[BLE] Client disconnected (reason 0x%02X)\n", reason);
+  });
 
   BLEService service = server.createService(AQUASENSE_BLE_SERVICE);
   if (!service) {
@@ -321,33 +1466,221 @@ void startBleProvisioning() {
   BLECharacteristic ssid = service.createCharacteristic(
     AQUASENSE_BLE_SSID_CHAR,
     BLEProperty::Write,
-    BLEPermission::WriteEncrypted
+    BLEPermission::WriteAuthenticated | BLEPermission::WriteAuthorized
   );
   ssid.onWrite([](BLECharacteristic& chr, const BLEConnInfo& conn) {
-    pendingSsid = chr.getStringValue().substring(0, 32);
+    if (!hasAdminSession(conn)) return;
+    const String value = chr.getStringValue();
+    xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+    pendingSsid = value;
+    pendingWifiInputInvalid = pendingSsid.length() > 32 || pendingPassword.length() > 63;
+    xSemaphoreGive(bleInputMutex);
+    Serial.printf("[BLE] SSID received (%u bytes)\n", (unsigned int)value.length());
   });
 
   BLECharacteristic password = service.createCharacteristic(
     AQUASENSE_BLE_PASSWORD_CHAR,
     BLEProperty::Write,
-    BLEPermission::WriteEncrypted
+    BLEPermission::WriteAuthenticated | BLEPermission::WriteAuthorized
   );
   password.onWrite([](BLECharacteristic& chr, const BLEConnInfo& conn) {
-    pendingPassword = chr.getStringValue().substring(0, 63);
+    if (!hasAdminSession(conn)) return;
+    const String value = chr.getStringValue();
+    xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+    pendingPassword = value;
+    pendingWifiInputInvalid = pendingSsid.length() > 32 || pendingPassword.length() > 63;
+    xSemaphoreGive(bleInputMutex);
+    Serial.printf("[BLE] Password received (%u bytes)\n", (unsigned int)value.length());
   });
 
   BLECharacteristic command = service.createCharacteristic(
     AQUASENSE_BLE_COMMAND_CHAR,
     BLEProperty::Write,
-    BLEPermission::WriteEncrypted
+    BLEPermission::WriteOpen
   );
   command.onWrite([](BLECharacteristic& chr, const BLEConnInfo& conn) {
     const String value = chr.getStringValue();
-    if (value == "CONNECT") wifiConfigRequested = true;
-    else if (value.startsWith("CYCLE|") && !cycleCommandRequested) {
-      pendingCycleCommand = value;
-      cycleCommandRequested = true;
+    if (value == "ADMIN_CLEAR") {
+      xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+      BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), false);
+      if (peer) {
+        clearPeerAdminAuthorization(*peer);
+        peer->challengeValid = false;
+        peer->challengeTrustSyncAccepted = false;
+      }
+      pendingBleStatusMessage = "ADMIN_OK|CLEARED";
+      bleStatusMsgRequested = true;
+      xSemaphoreGive(bleInputMutex);
+    } else if (value == "CONNECT") {
+      if (!hasAdminSession(conn)) {
+        xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+        pendingBleStatusMessage = "AUTH_FAIL|ADMIN_REQUIRED";
+        bleStatusMsgRequested = true;
+        xSemaphoreGive(bleInputMutex);
+        return;
+      }
+      xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+      wifiConfigRequested = true;
+      xSemaphoreGive(bleInputMutex);
+      Serial.println("[BLE] Provisioning command received: CONNECT");
+    } else if (value == "PING") {
+      bleStatusQueryRequested = true;
+    } else if (value.startsWith("TIME|")) {
+      if (!hasAdminSession(conn)) {
+        xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+        pendingBleStatusMessage = "AUTH_FAIL|ADMIN_REQUIRED";
+        bleStatusMsgRequested = true;
+        xSemaphoreGive(bleInputMutex);
+        return;
+      }
+      const String epochText = value.substring(5);
+      bool digitsOnly = epochText.length() == 10;
+      for (size_t i = 0; digitsOnly && i < epochText.length(); i++) {
+        digitsOnly = epochText[i] >= '0' && epochText[i] <= '9';
+      }
+      const unsigned long epoch = digitsOnly ? strtoul(epochText.c_str(), nullptr, 10) : 0;
+      if (digitsOnly && epoch > 1700000000UL) {
+        xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+        pendingTimeEpoch = epoch;
+        timeSyncFromBleRequested = true;
+        xSemaphoreGive(bleInputMutex);
+      }
+    } else if (value.startsWith("CYCLE|")) {
+      String cycleAuthorizationPacket;
+      if (!consumeAuthorizedCycleCommand(conn, value, cycleAuthorizationPacket)) {
+        xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+        pendingBleStatusMessage = "CYCLE_FAIL|AUTH";
+        bleStatusMsgRequested = true;
+        xSemaphoreGive(bleInputMutex);
+        return;
+      }
+      xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+      if (!cycleCommandRequested) {
+        pendingCycleCommand = value;
+        pendingCycleAuthorization = cycleAuthorizationPacket;
+        cycleCommandRequested = true;
+      } else {
+        pendingBleStatusMessage = "CYCLE_FAIL|BUSY";
+        bleStatusMsgRequested = true;
+      }
+      xSemaphoreGive(bleInputMutex);
+    } else if (value == "MODE|A") {
+      if (!hasAdminSession(conn)) {
+        xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+        pendingBleStatusMessage = "AUTH_FAIL|ADMIN_REQUIRED";
+        bleStatusMsgRequested = true;
+        xSemaphoreGive(bleInputMutex);
+        return;
+      }
+      xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+      bleModePushRequested = true;
+      pendingBleStatusMessage = "MODE_OK|A";
+      bleStatusMsgRequested = true;
+      bleStatePushRequested = true;
+      xSemaphoreGive(bleInputMutex);
+    } else if (value.startsWith("MODE|")) {
+      xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+      pendingBleStatusMessage = "MODE_FAIL|UNSUPPORTED";
+      bleStatusMsgRequested = true;
+      xSemaphoreGive(bleInputMutex);
     }
+  });
+
+  bleAdminChallenge = service.createCharacteristic(
+    AQUASENSE_BLE_ADMIN_CHALLENGE_CHAR,
+    BLEProperty::Read,
+    BLEPermission::ReadOpen
+  );
+  bleAdminChallenge.onRead([](BLECharacteristic& chr, const BLEConnInfo& conn) {
+    uint8_t randomBytes[16];
+    esp_fill_random(randomBytes, sizeof(randomBytes));
+    const String challenge = encodeHex(randomBytes, sizeof(randomBytes));
+    xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+    BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), true);
+    if (peer) {
+      peer->challengeHex = challenge;
+      peer->challengeStartedMs = millis();
+      peer->challengeValid = true;
+      peer->challengeTrustSyncAccepted = false;
+      peer->cycleAuthorizationValid = false;
+    }
+    xSemaphoreGive(bleInputMutex);
+    chr.setValue(challenge);
+  });
+
+  bleAdminAuth = service.createCharacteristic(
+    AQUASENSE_BLE_ADMIN_AUTH_CHAR,
+    BLEProperty::Read | BLEProperty::Write,
+    BLEPermission::ReadAuthenticated | BLEPermission::WriteAuthenticated
+  );
+  bleAdminAuth.onRead([](BLECharacteristic& chr, const BLEConnInfo& conn) {
+    String result = "ADMIN_FAIL|AUTH";
+    xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+    BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), false);
+    if (peer) result = peer->authResult;
+    xSemaphoreGive(bleInputMutex);
+    chr.setValue(result);
+  });
+  bleAdminAuth.onWrite([](BLECharacteristic& chr, const BLEConnInfo& conn) {
+    const String chunk = chr.getStringValue();
+    String packet;
+    String result;
+    bool packetComplete = false;
+    uint8_t chunkHeader[2];
+    if (chunk.length() < 7 || chunk[0] != '~' || chunk[5] != ':' ||
+        !decodeHex(chunk.substring(1, 5), chunkHeader, sizeof(chunkHeader))) {
+      result = "ADMIN_FAIL|CHUNK";
+    } else {
+      const long chunkIndex = chunkHeader[0];
+      const long chunkCount = chunkHeader[1];
+      xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+      BleAdminPeerState* peer = findBleAdminPeer(conn.getHandle(), true);
+      if (!peer || chunkIndex < 0 || chunkCount < 1 || chunkCount > 255 ||
+          chunkIndex >= chunkCount || chunk.length() - 6 > BLE_ADMIN_PACKET_MAX_BYTES) {
+        result = "ADMIN_FAIL|CHUNK";
+        if (peer) {
+          peer->authPacketReceiving = false;
+          peer->authPacketBuffer = "";
+        }
+      } else {
+        const unsigned long now = millis();
+        if (chunkIndex == 0) {
+          peer->authPacketReceiving = true;
+          peer->authPacketExpectedIndex = 0;
+          peer->authPacketChunkCount = static_cast<uint8_t>(chunkCount);
+          peer->authPacketStartedMs = now;
+          peer->authPacketBuffer = "";
+        }
+        const bool validSequence = peer->authPacketReceiving &&
+          peer->authPacketChunkCount == static_cast<uint8_t>(chunkCount) &&
+          peer->authPacketExpectedIndex == static_cast<uint8_t>(chunkIndex) &&
+          now - peer->authPacketStartedMs < BLE_ADMIN_PACKET_TTL_MS &&
+          peer->authPacketBuffer.length() + chunk.length() - 6 <= BLE_ADMIN_PACKET_MAX_BYTES;
+        if (!validSequence) {
+          peer->authPacketReceiving = false;
+          peer->authPacketBuffer = "";
+          result = "ADMIN_FAIL|CHUNK";
+        } else {
+          peer->authPacketBuffer += chunk.substring(6);
+          peer->authPacketExpectedIndex++;
+          if (peer->authPacketExpectedIndex == peer->authPacketChunkCount) {
+            packet = peer->authPacketBuffer;
+            peer->authPacketReceiving = false;
+            peer->authPacketBuffer = "";
+            packetComplete = true;
+          } else {
+            result = "ADMIN_WAIT|CHUNK";
+          }
+        }
+      }
+      xSemaphoreGive(bleInputMutex);
+    }
+
+    const bool authorized = packetComplete && verifyAdminAuthPacket(packet, conn, result);
+    if (!packetComplete && result.isEmpty()) result = "ADMIN_FAIL|CHUNK";
+    if (!authorized && result.isEmpty()) result = "ADMIN_FAIL|AUTH";
+    setAdminAuthResult(conn, result);
+    chr.setValue(result);
   });
 
   bleStatus = service.createCharacteristic(
@@ -355,12 +1688,42 @@ void startBleProvisioning() {
     BLEProperty::Read | BLEProperty::Notify,
     BLEPermission::ReadOpen
   );
-  bleStatus.setValue("READY");
+  setBleCharacteristicText(bleStatus, "READY");
   bleStatusReady = true;
 
-  // Core 4.0 BLE registers all services when the server starts.
+  bleTurbidity = service.createCharacteristic(
+    AQUASENSE_BLE_TURBIDITY_CHAR,
+    BLEProperty::Read | BLEProperty::Notify,
+    BLEPermission::ReadOpen
+  );
+  setBleCharacteristicText(bleTurbidity, "T|-1|S|0|0|0||0");
+  bleTurbidityReady = true;
+
+  bleCycle = service.createCharacteristic(
+    AQUASENSE_BLE_CYCLE_CHAR,
+    BLEProperty::Read | BLEProperty::Notify,
+    BLEPermission::ReadOpen
+  );
+  bleCycleReady = true;
+  notifyBleCycleState();
+
+  bleMode = service.createCharacteristic(
+    AQUASENSE_BLE_MODE_CHAR,
+    BLEProperty::Read | BLEProperty::Notify,
+    BLEPermission::ReadOpen
+  );
+  bleModeReady = true;
+  notifyBleMode();
+  bleAdminChallenge.setValue("");
+  bleAdminAuth.setValue("ADMIN_FAIL|AUTH");
+
   if (!server.start()) {
     bleStatusReady = false;
+    bleTurbidityReady = false;
+    bleCycleReady = false;
+    bleModeReady = false;
+    bleAdminChallenge = BLECharacteristic();
+    bleAdminAuth = BLECharacteristic();
     Serial.println("[BLE] Could not start GATT server");
     return;
   }
@@ -373,87 +1736,237 @@ void startBleProvisioning() {
     return;
   }
 
-  Serial.printf("[BLE] Advertising as %s for Wi-Fi setup\n", AQUASENSE_BLE_NAME);
+  Serial.printf("[BLE] Advertising as %s (Wi-Fi setup + Offline BLE monitoring)\n", AQUASENSE_BLE_NAME);
+}
+
+void serviceBleAdvertising() {
+  if (!bleAdvertisingRestartNeeded || bleClientConnected) return;
+  if (millis() - bleDisconnectMs < BLE_ADV_RESTART_DELAY_MS) return;
+  if (BLE.startAdvertising()) {
+    bleAdvertisingRestartNeeded = false;
+    Serial.println("[BLE] Restarted advertising");
+  } else {
+    bleDisconnectMs = millis();
+    Serial.println("[BLE] Failed to restart advertising; retrying");
+  }
+}
+
+void serviceBleTimeSync() {
+  if (!bleInputMutex) return;
+  unsigned long epoch = 0;
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+  if (timeSyncFromBleRequested) {
+    timeSyncFromBleRequested = false;
+    epoch = pendingTimeEpoch;
+  }
+  xSemaphoreGive(bleInputMutex);
+  if (epoch <= 1700000000UL) return;
+  if (!isTimeSynced()) {
+    struct timeval tv;
+    tv.tv_sec = static_cast<time_t>(epoch);
+    tv.tv_usec = 0;
+    settimeofday(&tv, nullptr);
+    Serial.printf("[TIME] Clock synchronized from BLE (%lu)\n", epoch);
+  }
+}
+
+void serviceBleTurbidity() {
+  const unsigned long now = millis();
+  if (bleInputMutex) {
+    String queuedStatus;
+    bool sendQueuedStatus = false;
+    bool pushMode = false;
+    xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+    if (bleStatusMsgRequested) {
+      queuedStatus = pendingBleStatusMessage;
+      pendingBleStatusMessage = "";
+      bleStatusMsgRequested = false;
+      sendQueuedStatus = true;
+    }
+    if (bleModePushRequested) {
+      bleModePushRequested = false;
+      pushMode = true;
+    }
+    xSemaphoreGive(bleInputMutex);
+    if (pushMode) notifyBleMode();
+    if (sendQueuedStatus && !queuedStatus.isEmpty()) notifyBleStatus(queuedStatus);
+  }
+  if (bleStatusQueryRequested) {
+    bleStatusQueryRequested = false;
+    notifyBleStatus(String("STATE|WIFI=") +
+      (WiFi.status() == WL_CONNECTED ? "1" : "0") + "|MQTT=" +
+      (mqttClient.connected() ? "1" : "0") + "|BLE=" +
+      (bleClientConnected ? "1" : "0"));
+    bleStatePushRequested = true;
+  }
+  if (bleStatePushRequested) {
+    if (!bleClientConnected || now - bleConnectPushMs >= 500) {
+      bleStatePushRequested = false;
+      notifyBleTurbidity(false);
+      notifyBleCycleState();
+      notifyBleMode();
+      lastBleTurbidityNotifyMs = now;
+      return;
+    }
+  }
+
+  if (pendingBlePersistFlag) {
+    pendingBlePersistFlag = false;
+    notifyBleTurbidity(true);
+    lastBleTurbidityNotifyMs = now;
+    return;
+  }
+
+  if (bleClientConnected && (now - lastBleTurbidityNotifyMs >= BLE_TURBIDITY_NOTIFY_INTERVAL_MS)) {
+    notifyBleTurbidity(false);
+    lastBleTurbidityNotifyMs = now;
+  }
+
+  if (bleClientConnected && (now - lastBleHeartbeatMs >= BLE_HEARTBEAT_INTERVAL_MS)) {
+    lastBleHeartbeatMs = now;
+    notifyBleStatus(String("STATE|WIFI=") +
+      (WiFi.status() == WL_CONNECTED ? "1" : "0") + "|MQTT=" +
+      (mqttClient.connected() ? "1" : "0") + "|BLE=1");
+  }
 }
 
 void serviceBleProvisioning() {
+  if (!bleInputMutex) return;
   const unsigned long now = millis();
+  bool requestPending = false;
+  bool invalidInput = false;
+  String requestedSsid;
+  String requestedPassword;
 
-  // 1) Start a new provisioning attempt
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
   if (wifiConfigRequested && !provisioningActive) {
+    requestPending = true;
     wifiConfigRequested = false;
-    if (!pendingSsid.length() || pendingPassword.length() > 63) {
-      notifyBleStatus("FAIL:SSID");
+    invalidInput = pendingWifiInputInvalid || pendingSsid.isEmpty();
+    requestedSsid = pendingSsid;
+    requestedPassword = pendingPassword;
+    pendingSsid = "";
+    pendingPassword = "";
+    pendingWifiInputInvalid = false;
+  }
+  xSemaphoreGive(bleInputMutex);
+
+  if (requestPending) {
+    if (invalidInput || requestedPassword.length() > 63) {
+      notifyBleStatus("FAIL:SSID_OR_PASSWORD");
       return;
     }
+    provisioningSsid = requestedSsid;
+    provisioningPassword = requestedPassword;
     WiFi.disconnect(false, false);
     WiFi.mode(WIFI_STA);
-    WiFi.begin(pendingSsid.c_str(), pendingPassword.c_str());
+    WiFi.begin(provisioningSsid.c_str(), provisioningPassword.c_str());
     provisioningActive = true;
+    provisioningWifiConnected = false;
     provisioningStartedMs = now;
+    provisioningWifiConnectedMs = 0;
     lastProvisionTlsCheckMs = 0;
+    provisionTlsAttempts = 0;
     notifyBleStatus("CONNECTING");
-    Serial.printf("[BLE] Provisioning Wi-Fi: %s\n", pendingSsid.c_str());
+    Serial.println("[WIFI] Connection started (BLE provisioning)");
     return;
   }
 
-  // 2) Watch the attempt
   if (!provisioningActive) return;
 
-  if (now - provisioningStartedMs > PROVISION_TIMEOUT_MS) {
-    WiFi.disconnect(false, false);
-    provisioningActive = false;
-    pendingPassword = "";
-    notifyBleStatus("FAIL:WIFI_OR_INTERNET");
-    Serial.println("[BLE] Provisioning failed (timeout)");
-    if (savedSsid.length()) connectWiFi();  // fall back to the old network
+  // Phase 1: Wait for Wi-Fi association independently from HTTPS/NTP.
+  if (!provisioningWifiConnected) {
+    if (WiFi.status() == WL_CONNECTED) {
+      const size_t ssidStored = prefs.putString("ssid", provisioningSsid);
+      const size_t passwordStored = prefs.putString("password", provisioningPassword);
+      if (!ssidStored || (!provisioningPassword.isEmpty() && !passwordStored)) {
+        provisioningActive = false;
+        provisioningSsid = "";
+        provisioningPassword = "";
+        notifyBleStatus("FAIL:SAVE");
+        Serial.println("[BLE] Could not persist Wi-Fi credentials");
+        if (savedSsid.length()) connectWiFi();
+        return;
+      }
+      savedSsid = provisioningSsid;
+      savedPassword = provisioningPassword;
+      provisioningSsid = "";
+      provisioningPassword = "";
+      provisioningWifiConnected = true;
+      provisioningWifiConnectedMs = now;
+      lastProvisionTlsCheckMs = 0;
+      provisionTlsAttempts = 0;
+      wasConnected = true;
+      if (!timeSyncStarted) {
+        configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+        timeSyncStarted = true;
+        Serial.println("[TIME] NTP sync started");
+      }
+      Serial.printf("[WIFI] Connected, IP %s\n", WiFi.localIP().toString().c_str());
+      notifyBleStatus("WIFI_CONNECTED");
+      notifyBleStatus("INTERNET_CHECKING");
+      return;
+    }
+
+    if (now - provisioningStartedMs > PROVISION_TIMEOUT_MS) {
+      WiFi.disconnect(false, false);
+      provisioningActive = false;
+      provisioningSsid = "";
+      provisioningPassword = "";
+      notifyBleStatus("FAIL:WIFI_TIMEOUT");
+      Serial.println("[WIFI] Failed: association timeout");
+      if (savedSsid.length()) connectWiFi();
+    }
     return;
   }
 
-  if (WiFi.status() != WL_CONNECTED || !isTimeSynced() ||
-      now - lastProvisionTlsCheckMs < PROVISION_TLS_RETRY_MS) return;
-
+  // Phase 2: Wi-Fi is already connected and saved. Run a bounded HTTPS check without invalidating Wi-Fi.
+  if (now - lastProvisionTlsCheckMs < 1500UL) return;
   lastProvisionTlsCheckMs = now;
+  provisionTlsAttempts++;
+
   char supabaseHost[128];
   if (!getSupabaseHost(supabaseHost, sizeof(supabaseHost))) {
     provisioningActive = false;
-    pendingPassword = "";
-    notifyBleStatus("FAIL:SERVER_CONFIG");
-    Serial.println("[BLE] Supabase function URL is invalid");
-    if (savedSsid.length()) connectWiFi();
+    provisioningWifiConnected = false;
+    Serial.println("[HTTPS] Verification result: invalid URL config");
+    notifyBleStatus("READY|NO_HTTPS");
     return;
   }
 
   WiFiClientSecure tls;
   tls.setCACert(SUPABASE_ROOT_CA);
-  tls.setTimeout(5000);
+  tls.setTimeout(3000);
   const bool tlsOk = tls.connect(supabaseHost, 443);
   tls.stop();
-  if (!tlsOk) {
-    Serial.println("[BLE] Wi-Fi is up, but verified HTTPS is not reachable yet");
-  } else {
-    savedSsid = pendingSsid;
-    savedPassword = pendingPassword;
-    prefs.putString("ssid", savedSsid);
-    prefs.putString("password", savedPassword);
-    pendingPassword = "";            // don't keep the password around in RAM
+  if (tlsOk) {
     provisioningActive = false;
-    wasConnected = false;            // lets checkWiFiConnection() start NTP
-    notifyBleStatus("OK");
-    Serial.println("[BLE] Wi-Fi and verified HTTPS provisioned and saved");
+    provisioningWifiConnected = false;
+    Serial.println("[HTTPS] Verification result: ok");
+    notifyBleStatus("READY");
+    return;
+  }
+
+  Serial.println("[HTTPS] Verification result: unreachable");
+  if (provisionTlsAttempts >= 2 || (now - provisioningWifiConnectedMs >= 6000UL)) {
+    provisioningActive = false;
+    provisioningWifiConnected = false;
+    notifyBleStatus("READY|NO_HTTPS");
   }
 }
 
 void serviceCycleCommand() {
-  if (!cycleCommandRequested) return;
-  cycleCommandRequested = false;
-  if (WiFi.status() != WL_CONNECTED) {
-    notifyBleStatus("CYCLE_FAIL|WIFI");
-    return;
+  if (!bleInputMutex) return;
+  String command;
+  xSemaphoreTake(bleInputMutex, portMAX_DELAY);
+  if (cycleCommandRequested) {
+    command = pendingCycleCommand;
+    pendingCycleCommand = "";
+    cycleCommandRequested = false;
   }
+  xSemaphoreGive(bleInputMutex);
+  if (command.isEmpty()) return;
 
-  const String command = pendingCycleCommand;
-  pendingCycleCommand = "";
   const int first = command.indexOf('|');
   const int second = command.indexOf('|', first + 1);
   const int third = command.indexOf('|', second + 1);
@@ -464,51 +1977,149 @@ void serviceCycleCommand() {
   const String action = command.substring(first + 1, second);
   const String cycleId = command.substring(second + 1, third);
   const String operationId = command.substring(third + 1);
-  if ((action != "start" && action != "complete" && action != "cancel") || operationId.length() != 36 ||
-      (action != "start" && cycleId.length() != 36)) {
+  const bool validAction = action == "start" || action == "complete" || action == "cancel";
+  const bool validCycleId = cycleId == "offline" || isUuidV4(cycleId);
+  if (!validAction || !isUuidV4(operationId) ||
+      (action == "start" ? !cycleId.isEmpty() : !validCycleId)) {
     notifyBleStatus("CYCLE_FAIL|COMMAND");
     return;
   }
 
-  WiFiClientSecure client;
-  client.setCACert(SUPABASE_ROOT_CA);
-  client.setTimeout(HTTP_TIMEOUT_MS / 1000);
-  HTTPClient http;
-  http.setConnectTimeout(HTTP_TIMEOUT_MS);
-  http.setTimeout(HTTP_TIMEOUT_MS);
-  String url = SUPABASE_FUNCTION_URL;
-  const int lastSlash = url.lastIndexOf('/');
-  if (lastSlash < 0) {
-    notifyBleStatus("CYCLE_FAIL|URL");
-    return;
+  const bool isOnlineServerCycle = (WiFi.status() == WL_CONNECTED) &&
+    (action == "start" ? !localCycleActive : cycleId.length() == 36);
+
+  if (isOnlineServerCycle) {
+    WiFiClientSecure client;
+    client.setCACert(SUPABASE_ROOT_CA);
+    client.setTimeout(HTTP_TIMEOUT_MS / 1000);
+    HTTPClient http;
+    http.setConnectTimeout(HTTP_TIMEOUT_MS);
+    http.setTimeout(HTTP_TIMEOUT_MS);
+    String url = SUPABASE_FUNCTION_URL;
+    const int lastSlash = url.lastIndexOf('/');
+    if (lastSlash < 0) {
+      notifyBleStatus("CYCLE_FAIL|URL");
+      return;
+    }
+    url = url.substring(0, lastSlash + 1) + "manage-filtration-cycle";
+    if (!http.begin(client, url)) {
+      Serial.println("[CYCLE] Server unavailable; recording action offline");
+    } else {
+      http.addHeader("Content-Type", "application/json");
+      http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
+      http.addHeader("x-device-id", AQUASENSE_DEVICE_ID);
+      http.addHeader("x-device-secret", AQUASENSE_DEVICE_SECRET);
+      String body = "{\"action\":\"" + action + "\",\"operation_id\":\"" + operationId + "\"";
+      if (action != "start") body += ",\"cycle_id\":\"" + cycleId + "\"";
+      body += "}";
+      const int code = http.POST((uint8_t*)body.c_str(), body.length());
+      http.end();
+      if (code == 200) {
+        const unsigned long nowEpoch = isTimeSynced() ? static_cast<unsigned long>(time(nullptr)) : 0UL;
+        localCycleMode = "online";
+        if (action == "start") {
+          localCycleNumber++;
+          localCycleActive = true;
+          localCycleState = "in_progress";
+          localCycleInitialAdc = latestValid ? latestAdc : -1;
+          localCycleFinalAdc = -1;
+          localCycleStartedEpoch = nowEpoch;
+          localCycleEndedEpoch = 0;
+          localCycleLastStartOpId = operationId;
+        } else {
+          localCycleActive = false;
+          localCycleState = (action == "complete") ? "completed" : "cancelled";
+          localCycleFinalAdc = (action == "complete" && latestValid) ? latestAdc : -1;
+          localCycleEndedEpoch = nowEpoch;
+          localCycleLastEndOpId = operationId;
+        }
+        saveLocalCycleState();
+        notifyBleStatus("CYCLE_OK|" + action);
+        notifyBleCycleState(operationId);
+        Serial.printf("[CYCLE] %s confirmed by server\n", action.c_str());
+        return;
+      }
+      if (code >= 400 && code < 500) {
+        notifyBleStatus("CYCLE_FAIL|HTTP" + String(code));
+        Serial.printf("[CYCLE] Server rejected %s (HTTP %d)\n", action.c_str(), code);
+        return;
+      }
+      Serial.printf("[CYCLE] Server unavailable (HTTP %d); recording action offline\n", code);
+    }
   }
-  url = url.substring(0, lastSlash + 1) + "manage-filtration-cycle";
-  if (!http.begin(client, url)) {
-    notifyBleStatus("CYCLE_FAIL|NETWORK");
-    return;
-  }
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("apikey", SUPABASE_PUBLISHABLE_KEY);
-  http.addHeader("x-device-id", AQUASENSE_DEVICE_ID);
-  http.addHeader("x-device-secret", AQUASENSE_DEVICE_SECRET);
-  String body = "{\"action\":\"" + action + "\",\"operation_id\":\"" + operationId + "\"";
-  if (action != "start") body += ",\"cycle_id\":\"" + cycleId + "\"";
-  body += "}";
-  const int code = http.POST((uint8_t*)body.c_str(), body.length());
-  http.end();
-  if (code == 200) {
-    notifyBleStatus("CYCLE_OK|" + action);
-    Serial.printf("[CYCLE] %s confirmed by server\n", action.c_str());
+
+  const unsigned long nowEpoch = isTimeSynced() ? static_cast<unsigned long>(time(nullptr)) : 0UL;
+  if (action == "start") {
+    if (localCycleLastStartOpId == operationId) {
+      notifyBleStatus("CYCLE_OK|start");
+      notifyBleCycleState(operationId);
+      return;
+    }
+    if (localCycleActive) {
+      notifyBleStatus("CYCLE_FAIL|ACTIVE");
+      return;
+    }
+    localCycleNumber++;
+    localCycleActive = true;
+    localCycleState = "in_progress";
+    localCycleMode = "offline";
+    localCycleInitialAdc = latestValid ? latestAdc : -1;
+    localCycleFinalAdc = -1;
+    localCycleStartedEpoch = nowEpoch;
+    localCycleEndedEpoch = 0;
+    localCycleLastStartOpId = operationId;
+    saveLocalCycleState();
+    notifyBleStatus("CYCLE_OK|start");
+    notifyBleCycleState(operationId);
+    Serial.printf("[CYCLE] Offline cycle #%lu started (initial ADC=%d)\n",
+                  (unsigned long)localCycleNumber, localCycleInitialAdc);
+  } else if (action == "complete") {
+    if (localCycleLastEndOpId == operationId && localCycleState == "completed") {
+      notifyBleStatus("CYCLE_OK|complete");
+      notifyBleCycleState(operationId);
+      return;
+    }
+    if (!localCycleActive) {
+      notifyBleStatus("CYCLE_FAIL|NO_ACTIVE");
+      return;
+    }
+    localCycleActive = false;
+    localCycleState = "completed";
+    localCycleMode = "offline";
+    localCycleFinalAdc = latestValid ? latestAdc : -1;
+    localCycleEndedEpoch = nowEpoch;
+    localCycleLastEndOpId = operationId;
+    saveLocalCycleState();
+    notifyBleStatus("CYCLE_OK|complete");
+    notifyBleCycleState(operationId);
+    Serial.printf("[CYCLE] Offline cycle #%lu completed (final ADC=%d)\n",
+                  (unsigned long)localCycleNumber, localCycleFinalAdc);
   } else {
-    notifyBleStatus("CYCLE_FAIL|HTTP" + String(code));
-    Serial.printf("[CYCLE] Server rejected %s (HTTP %d)\n", action.c_str(), code);
+    if (localCycleLastEndOpId == operationId && localCycleState == "cancelled") {
+      notifyBleStatus("CYCLE_OK|cancel");
+      notifyBleCycleState(operationId);
+      return;
+    }
+    if (!localCycleActive) {
+      notifyBleStatus("CYCLE_FAIL|NO_ACTIVE");
+      return;
+    }
+    localCycleActive = false;
+    localCycleState = "cancelled";
+    localCycleMode = "offline";
+    localCycleFinalAdc = -1;
+    localCycleEndedEpoch = nowEpoch;
+    localCycleLastEndOpId = operationId;
+    saveLocalCycleState();
+    notifyBleStatus("CYCLE_OK|cancel");
+    notifyBleCycleState(operationId);
+    Serial.printf("[CYCLE] Offline cycle #%lu cancelled\n", (unsigned long)localCycleNumber);
   }
 }
 
 // ===================== RGB LED =====================
 
 void setRgbColor(uint8_t r, uint8_t g, uint8_t b) {
-  // r/g/b are treated as on/off (0 = off, anything else = on)
   const bool on = !RGB_COMMON_ANODE;
   digitalWrite(RED_PIN,   r ? on : !on);
   digitalWrite(GREEN_PIN, g ? on : !on);
@@ -516,22 +2127,29 @@ void setRgbColor(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 void updateRgbStatus() {
-  if (!CALIBRATED)               { setRgbColor(255, 0, 255); return; } // purple: calibrate
-  if (!latestValid)              { setRgbColor(0, 0, 255);   return; } // blue: invalid/starting
-  const char* s = classifyWaterQuality(latestAdc);
-  if (!strcmp(s, "Good"))        setRgbColor(0, 255, 0);               // green
-  else if (!strcmp(s, "Warning")) setRgbColor(255, 255, 0);            // yellow
-  else                           setRgbColor(255, 0, 0);               // red
+  if (provisioningActive) {
+    setRgbColor(0, 255, 255);
+    return;
+  }
+  if (!latestValid) {
+    setRgbColor(0, 0, 255);
+    return;
+  }
+  if (!strcmp(latestStatusStr, "Good")) setRgbColor(0, 255, 0);
+  else if (!strcmp(latestStatusStr, "Warning")) setRgbColor(255, 255, 0);
+  else if (!strcmp(latestStatusStr, "Poor")) setRgbColor(255, 0, 0);
+  else setRgbColor(0, 0, 255);
 }
 
 // ===================== SENSOR =====================
 
 void readTurbiditySensor() {
-  unsigned long now = millis();
-  if (now - lastSampleMs < SAMPLE_PERIOD_MS) return;
+  const unsigned long now = millis();
+  if (now - lastSampleMs < TURBIDITY_SAMPLE_INTERVAL_MS) return;
   lastSampleMs = now;
 
-  sampleBuf[sampleIdx++] = analogRead(SENSOR_PIN);
+  sampleBufAdc[sampleIdx] = analogRead(SENSOR_PIN);
+  sampleBufMv[sampleIdx++] = analogReadMilliVolts(SENSOR_PIN);
   if (sampleIdx >= NUM_SAMPLES) {
     sampleIdx = 0;
     filterSensorReadings();
@@ -539,94 +2157,124 @@ void readTurbiditySensor() {
 }
 
 void filterSensorReadings() {
-  int sorted[NUM_SAMPLES];
-  memcpy(sorted, sampleBuf, sizeof(sorted));
-
-  // insertion sort
+  // Sort paired raw-count and calibrated-millivolt samples by raw ADC count.
   for (int i = 1; i < NUM_SAMPLES; i++) {
-    int key = sorted[i];
+    const int keyAdc = sampleBufAdc[i];
+    const int keyMv = sampleBufMv[i];
     int j = i - 1;
-    while (j >= 0 && sorted[j] > key) { sorted[j + 1] = sorted[j]; j--; }
-    sorted[j + 1] = key;
+    while (j >= 0 && sampleBufAdc[j] > keyAdc) {
+      sampleBufAdc[j + 1] = sampleBufAdc[j];
+      sampleBufMv[j + 1] = sampleBufMv[j];
+      j--;
+    }
+    sampleBufAdc[j + 1] = keyAdc;
+    sampleBufMv[j + 1] = keyMv;
   }
 
-  // trimmed mean: drop the lowest and highest samples
-  long sum = 0;
-  int count = 0;
-  for (int i = TRIM_COUNT; i < NUM_SAMPLES - TRIM_COUNT; i++) { sum += sorted[i]; count++; }
+  long sumAdc = 0;
+  long sumMv = 0;
+  const int start = TRIM_COUNT;
+  const int end   = NUM_SAMPLES - TRIM_COUNT;
+  for (int i = start; i < end; i++) {
+    sumAdc += sampleBufAdc[i];
+    sumMv += sampleBufMv[i];
+  }
+  const float avgAdc = static_cast<float>(sumAdc) / (end - start);
+  const float avgMilliVolts = static_cast<float>(sumMv) / (end - start);
 
-  latestAdc = (int)(sum / count);
-  latestSpread = sorted[NUM_SAMPLES - 1 - TRIM_COUNT] - sorted[TRIM_COUNT];
+  latestPinMv       = avgMilliVolts;
+  latestSpread      = sampleBufAdc[end - 1] - sampleBufAdc[start];
+  latestAdc         = static_cast<int>(avgAdc + 0.5f);
+  latestSensorV     = avgMilliVolts * TURBIDITY_DIVIDER_RATIO / 1000.0f;
 
-  if (latestAdc <= ADC_RAIL_LOW || latestAdc >= ADC_RAIL_HIGH) {
-    latestValid = false; invalidWhy = "Check sensor";
-  } else if (latestSpread > MAX_SPREAD) {
-    latestValid = false; invalidWhy = "Unstable";
+  if (avgMilliVolts <= TURBIDITY_RAIL_LOW_MV ||
+      avgMilliVolts >= TURBIDITY_RAIL_HIGH_MV ||
+      latestAdc >= TURBIDITY_ADC_RAIL_HIGH_COUNTS) {
+    latestValid = false;
+    invalidWhy = "Check sensor";
+    latestStatusStr = "Check sensor";
+  } else if (latestSpread > TURBIDITY_MAX_SPREAD_ADC) {
+    latestValid = false;
+    invalidWhy = "Unstable";
+    latestStatusStr = "Unstable";
   } else {
-    latestValid = true;  invalidWhy = "OK";
+    latestValid = true;
+    invalidWhy = "OK";
+    latestStatusStr = classifyWaterQuality(latestAdc);
   }
 
-  Serial.printf("[SENSOR] avgADC=%d spread=%d valid=%s (%s) status=%s\n",
-                latestAdc, latestSpread, latestValid ? "yes" : "no", invalidWhy,
-                latestValid ? classifyWaterQuality(latestAdc) : "n/a");
+  Serial.printf("[SENSOR] raw_adc=%d pin=%.0fmV sensor=%.2fV spread_adc=%d valid=%s status=%s\n",
+                latestAdc, latestPinMv, latestSensorV,
+                latestSpread, latestValid ? "yes" : "no", latestStatusStr);
 }
 
 // ===================== CLASSIFICATION =====================
 
-// Returns a calibrated threshold status or explicitly Uncalibrated.
 const char* classifyWaterQuality(int adc) {
-  if (!CALIBRATED) return "Uncalibrated";
-  if (ADC_HIGHER_IS_CLEARER) {
-    if (adc >= GOOD_LIMIT) return "Good";
-    if (adc >= POOR_LIMIT) return "Warning";
-    return "Poor";
+  if (!latestValid) return invalidWhy;
+  if (!TURBIDITY_CALIBRATED) return "Uncalibrated";
+  if (TURBIDITY_ADC_HIGHER_IS_CLEARER) {
+    if (adc >= TURBIDITY_GOOD_LIMIT_ADC) return "Good";
+    if (adc <= TURBIDITY_POOR_LIMIT_ADC) return "Poor";
   } else {
-    if (adc <= GOOD_LIMIT) return "Good";
-    if (adc <= POOR_LIMIT) return "Warning";
-    return "Poor";
+    if (adc <= TURBIDITY_GOOD_LIMIT_ADC) return "Good";
+    if (adc >= TURBIDITY_POOR_LIMIT_ADC) return "Poor";
   }
+  return "Warning";
 }
 
 // ===================== OLED =====================
 
 void updateOLED() {
   if (!oledOk) return;
-  unsigned long now = millis();
+  const unsigned long now = millis();
   if (now - lastOledMs < OLED_PERIOD_MS) return;
   lastOledMs = now;
 
-  bool wifiOk = (WiFi.status() == WL_CONNECTED);
-
+  const bool wifiOk = WiFi.status() == WL_CONNECTED;
   display.clearDisplay();
   display.setTextColor(SSD1306_WHITE);
-
   display.setTextSize(1);
   display.setCursor(0, 0);
-  display.print("AQUASENSE");
-  display.setCursor(80, 0);
-  display.print(wifiOk ? "WiFi OK" : "WiFi --");
-  display.drawLine(0, 9, 127, 9, SSD1306_WHITE);
+  display.print("AquaSense");
+  display.setCursor(70, 0);
+  display.printf("W%c M%c B%c", wifiOk ? '+' : '-', mqttClient.connected() ? '+' : '-',
+                 bleClientConnected ? '+' : '-');
+  display.drawLine(0, 10, 127, 10, SSD1306_WHITE);
 
-  display.setCursor(0, 13);
-  display.print("Turbidity (raw ADC)");
+  if (static_cast<long>(blePairingPasskeyUntilMs - now) > 0) {
+    display.setTextSize(2);
+    display.setCursor(0, 16);
+    display.printf("PAIR %06lu", static_cast<unsigned long>(blePairingPasskey));
+    display.setTextSize(1);
+    display.setCursor(0, 40);
+    display.print("Enter on your phone");
+    display.setCursor(0, 54);
+    display.print("Admin pairing only");
+    display.display();
+    return;
+  }
 
   display.setTextSize(2);
-  display.setCursor(0, 23);
-  if (latestAdc < 0) display.print("--");
-  else display.print(latestAdc);
+  display.setCursor(0, 14);
+  display.print("ADC ");
+  if (latestAdc >= 0) display.print(latestAdc);
+  else display.print("--");
 
   display.setTextSize(1);
-  display.setCursor(0, 43);
+  display.setCursor(0, 35);
   display.print("Status: ");
-  display.print(latestValid ? classifyWaterQuality(latestAdc) : invalidWhy);
+  display.print(latestValid ? latestStatusStr : invalidWhy);
 
-  display.setCursor(0, 55);
-  if (lastSendOk && lastSuccessMs > 0) {
-    display.printf("Cloud: OK %lus ago", (now - lastSuccessMs) / 1000);
-  } else {
-    display.print("Cloud: ");
-    display.print(cloudMsg);
-  }
+  display.setCursor(0, 46);
+  display.printf("WiFi:%s MQTT:%s", wifiOk ? "ON" : "OFF",
+                 mqttClient.connected() ? "ON" : "OFF");
+
+  const char* cycleLabel = localCycleActive ? "ACTIVE" :
+    (localCycleState == "completed" ? "DONE" :
+     localCycleState == "cancelled" ? "CANCEL" : "IDLE");
+  display.setCursor(0, 57);
+  display.printf("BLE:%s Cycle:%s", bleClientConnected ? "ON" : "OFF", cycleLabel);
   display.display();
 }
 
@@ -637,24 +2285,31 @@ void handleSendSchedule() {
   if (firstSendDue || now - lastCycleMs >= SEND_INTERVAL_MS) {
     lastCycleMs = now;
     firstSendDue = false;
-    if (!isTimeSynced()) {
-      cloudMsg = "Waiting for time";
-      lastSendOk = false;
-      Serial.println("[MQTT] Waiting for NTP before timestamping a reading");
-    } else if (!latestValid) {
+    if (!latestValid) {
       cloudMsg = "Waiting valid";
       lastSendOk = false;
       Serial.println("[QUEUE] Invalid sensor sample skipped");
-    } else if (!storageOk) {
-      cloudMsg = "Storage error";
-      lastSendOk = false;
-    } else if (enqueueReading()) {
-      cloudMsg = "Queued";
-      lastSendOk = false;
-      Serial.printf("[QUEUE] Captured %d ADC (%s) for later synchronization\n", latestAdc, classifyWaterQuality(latestAdc));
     } else {
-      cloudMsg = "Queue full/error";
-      lastSendOk = false;
+      latestPersistReadingId = makeReadingId();
+      latestPersistEpoch = isTimeSynced() ? static_cast<unsigned long>(time(nullptr)) : 0UL;
+      pendingBlePersistFlag = true;
+
+      if (!isTimeSynced()) {
+        cloudMsg = bleClientConnected ? "BLE Live" : "Waiting for time";
+        lastSendOk = false;
+        Serial.println("[MQTT] Waiting for NTP before queuing reading to LittleFS");
+      } else if (!storageOk) {
+        cloudMsg = "Storage error";
+        lastSendOk = false;
+      } else if (enqueueReading(latestPersistReadingId, latestPersistEpoch)) {
+        cloudMsg = "Queued";
+        lastSendOk = false;
+        Serial.printf("[QUEUE] Captured raw ADC=%d (%s) for later MQTT delivery\n",
+                      latestAdc, classifyWaterQuality(latestAdc));
+      } else {
+        cloudMsg = "Queue full/error";
+        lastSendOk = false;
+      }
     }
   }
 }
@@ -670,36 +2325,154 @@ String makeReadingId() {
   return String(id);
 }
 
-bool enqueueReading() {
+bool isUuidV4(const String& value) {
+  if (value.length() != 36) return false;
+  for (size_t i = 0; i < value.length(); i++) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (value[i] != '-') return false;
+      continue;
+    }
+    const char c = value[i];
+    if (!isxdigit(static_cast<unsigned char>(c))) return false;
+  }
+  return value[14] == '4' && (value[19] == '8' || value[19] == '9' ||
+         value[19] == 'a' || value[19] == 'A' || value[19] == 'b' ||
+         value[19] == 'B');
+}
+
+bool isCompleteQueueRecord(const String& payload) {
+  if (payload.length() < 2 || payload.length() > 1024 ||
+      payload[0] != '{' || payload[payload.length() - 1] != '}') return false;
+  const String deviceField = String("\"device_id\":\"") + AQUASENSE_DEVICE_ID + "\"";
+  if (payload.indexOf(deviceField) < 0 ||
+      payload.indexOf("\"valid\":true") < 0 ||
+      payload.indexOf("\"mode\":\"analog\"") < 0) return false;
+
+  const String idKey = "\"reading_id\":\"";
+  const int idStart = payload.indexOf(idKey);
+  if (idStart < 0) return false;
+  const int valueStart = idStart + idKey.length();
+  const int idEnd = payload.indexOf('"', valueStart);
+  if (idEnd < 0 || !isUuidV4(payload.substring(valueStart, idEnd))) return false;
+
+  const String timestampKey = "\"timestamp\":\"";
+  const int timestampStart = payload.indexOf(timestampKey);
+  if (timestampStart < 0) return false;
+  const int isoStart = timestampStart + timestampKey.length();
+  const int timestampEnd = payload.indexOf('"', isoStart);
+  if (timestampEnd < 0) return false;
+  const String timestamp = payload.substring(isoStart, timestampEnd);
+  if (timestamp.length() != 20 || timestamp[4] != '-' || timestamp[7] != '-' ||
+      timestamp[10] != 'T' || timestamp[13] != ':' || timestamp[16] != ':' ||
+      timestamp[19] != 'Z') return false;
+
+  const int adcKey = payload.indexOf("\"raw_adc\":");
+  if (adcKey < 0) return false;
+  const char* adcStart = payload.c_str() + adcKey + strlen("\"raw_adc\":");
+  char* adcEnd = nullptr;
+  const long adc = strtol(adcStart, &adcEnd, 10);
+  if (adcEnd == adcStart || *adcEnd != ',' || adc < 0 || adc > 4095) return false;
+
+  return payload.indexOf("\"water_status\":\"Good\"") >= 0 ||
+         payload.indexOf("\"water_status\":\"Warning\"") >= 0 ||
+         payload.indexOf("\"water_status\":\"Poor\"") >= 0 ||
+         payload.indexOf("\"water_status\":\"Uncalibrated\"") >= 0;
+}
+
+void quarantineQueueFile(const String& path) {
+  if (!LittleFS.exists("/queue/corrupt") && !LittleFS.mkdir("/queue/corrupt")) {
+    Serial.println("[QUEUE] Could not create quarantine directory");
+    return;
+  }
+  const int slash = path.lastIndexOf('/');
+  const String name = slash >= 0 ? path.substring(slash + 1) : path;
+  String destination = "/queue/corrupt/" + name + ".bad";
+  unsigned int suffix = 1;
+  while (LittleFS.exists(destination)) {
+    destination = "/queue/corrupt/" + name + "-" + String(suffix++) + ".bad";
+  }
+  if (LittleFS.rename(path, destination)) {
+    Serial.printf("[QUEUE] Moved malformed record to %s\n", destination.c_str());
+  } else {
+    Serial.printf("[QUEUE] Could not quarantine malformed record %s\n", path.c_str());
+  }
+}
+
+void recoverQueueFiles() {
+  File dir = LittleFS.open("/queue");
+  if (!dir || !dir.isDirectory()) return;
+  File entry = dir.openNextFile();
+  while (entry) {
+    String path = String(entry.name());
+    const size_t size = entry.size();
+    entry.close();
+    if (!path.startsWith("/")) path = "/queue/" + path;
+    if (path.endsWith(".tmp")) {
+      File staged = LittleFS.open(path, FILE_READ);
+      String payload;
+      if (staged && size <= 1024) payload = staged.readString();
+      if (staged) staged.close();
+      String finalPath = path.substring(0, path.length() - 4);
+      if (isCompleteQueueRecord(payload) && !LittleFS.exists(finalPath) &&
+          LittleFS.rename(path, finalPath)) {
+        Serial.printf("[QUEUE] Recovered staged record %s\n", finalPath.c_str());
+      } else {
+        quarantineQueueFile(path);
+      }
+    }
+    entry = dir.openNextFile();
+  }
+  dir.close();
+}
+
+bool enqueueReading(const String& readingId, unsigned long epoch) {
   if (!storageOk) return false;
   File dir = LittleFS.open("/queue");
   if (!dir || !dir.isDirectory()) return false;
   int count = 0;
   File item = dir.openNextFile();
-  while (item) { count++; item = dir.openNextFile(); }
+  while (item) {
+    String name = String(item.name());
+    if (!item.isDirectory() && name.endsWith(".json")) count++;
+    item.close();
+    item = dir.openNextFile();
+  }
   dir.close();
-  if (count >= 500) { Serial.println("[QUEUE] Capacity reached (500 readings)"); return false; }
+  if (count >= AQUASENSE_MQTT_QUEUE_CAPACITY) {
+    Serial.printf("[QUEUE] Capacity reached (%u pending records)\n", AQUASENSE_MQTT_QUEUE_CAPACITY);
+    return false;
+  }
 
-  String id = makeReadingId();
-  time_t epoch = time(nullptr);
+  time_t ts = static_cast<time_t>(epoch);
   struct tm utc;
-  gmtime_r(&epoch, &utc);
+  gmtime_r(&ts, &utc);
   char stamp[25];
   strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &utc);
+
   String payload = "{\"device\":\"ESP32-S3\",\"device_id\":\"" + String(AQUASENSE_DEVICE_ID) +
-    "\",\"reading_id\":\"" + id + "\",\"timestamp\":\"" + String(stamp) +
-    "\",\"recorded_at\":\"" + String(stamp) + "\",\"turbidity\":" + String(latestAdc) +
-    ",\"raw_adc\":" + String(latestAdc) + ",\"turbidity_value\":" + String(latestAdc) +
+    "\",\"reading_id\":\"" + readingId + "\",\"timestamp\":\"" + String(stamp) +
+    "\",\"recorded_at\":\"" + String(stamp) +
+    "\",\"valid\":true,\"mode\":\"analog\",\"turbidity\":" + String(latestAdc) +
+    ",\"raw_adc\":" + String(latestAdc) +
+    ",\"turbidity_value\":" + String(latestAdc) +
+    ",\"ntu\":null,\"voltage\":" + String(latestSensorV, 3) +
+    ",\"sensor_voltage\":" + String(latestSensorV, 3) +
     ",\"water_status\":\"" + classifyWaterQuality(latestAdc) + "\"}";
-  const uint32_t sequence = prefs.getUInt("sequence", 0) + 1;
-  prefs.putUInt("sequence", sequence);
-  char path[48];
-  snprintf(path, sizeof(path), "/queue/%010lu.json", (unsigned long)sequence);
-  File record = LittleFS.open(path, FILE_WRITE);
+
+  char path[72];
+  char tempPath[76];
+  snprintf(path, sizeof(path), "/queue/%010lu-%s.json", epoch, readingId.c_str());
+  snprintf(tempPath, sizeof(tempPath), "%s.tmp", path);
+  if (LittleFS.exists(path) || LittleFS.exists(tempPath)) return false;
+
+  File record = LittleFS.open(tempPath, FILE_WRITE);
   if (!record) return false;
   size_t written = record.print(payload);
+  record.flush();
   record.close();
-  return written == payload.length();
+  if (written != payload.length() || !isCompleteQueueRecord(payload)) return false;
+  if (!LittleFS.rename(tempPath, path)) return false;
+  return true;
 }
 
 void syncReadingQueue() {
@@ -713,24 +2486,41 @@ void syncReadingQueue() {
   while (entry) {
     String name = String(entry.name());
     if (!name.startsWith("/")) name = "/queue/" + name;
-    if (oldest.isEmpty() || name < oldest) oldest = name;
+    if (!entry.isDirectory() && name.endsWith(".json") &&
+        (oldest.isEmpty() || name < oldest)) oldest = name;
+    entry.close();
     entry = dir.openNextFile();
   }
   dir.close();
   if (oldest.isEmpty()) return;
   File record = LittleFS.open(oldest, FILE_READ);
   if (!record) { nextQueueAttemptMs = now + RETRY_DELAY_MS; return; }
+  if (record.size() > 1024) {
+    record.close();
+    quarantineQueueFile(oldest);
+    nextQueueAttemptMs = millis() + 250;
+    return;
+  }
   String payload = record.readString();
   record.close();
+  if (!isCompleteQueueRecord(payload)) {
+    quarantineQueueFile(oldest);
+    nextQueueAttemptMs = millis() + 250;
+    return;
+  }
   cloudMsg = "Publishing MQTT";
   updateOLED();
   if (mqttClient.publish(AQUASENSE_MQTT_TOPIC, payload.c_str(), false)) {
-    LittleFS.remove(oldest);
     lastSendOk = true;
     lastSuccessMs = millis();
-    cloudMsg = "MQTT sent";
+    if (LittleFS.remove(oldest)) {
+      cloudMsg = "MQTT sent";
+      Serial.printf("[MQTT] Published and removed %s\n", oldest.c_str());
+    } else {
+      cloudMsg = "Sent; cleanup pending";
+      Serial.printf("[QUEUE] Published %s but could not remove it; retry may be deduplicated\n", oldest.c_str());
+    }
     nextQueueAttemptMs = millis() + 250;
-    Serial.printf("[MQTT] Published and removed %s\n", oldest.c_str());
   } else {
     lastSendOk = false;
     nextQueueAttemptMs = millis() + RETRY_DELAY_MS;
@@ -750,13 +2540,28 @@ void maintainMqttConnection() {
     Serial.println("[MQTT] Configure username, password, and broker CA in mqtt_secrets.h");
     return;
   }
+  if (!isTimeSynced()) {
+    Serial.println("[MQTT] NTP not synced yet; TLS certificate validation may fail until time syncs");
+  }
+  IPAddress resolvedIp;
+  if (!WiFi.hostByName(AQUASENSE_MQTT_HOST, resolvedIp)) {
+    cloudMsg = "MQTT DNS failed";
+    Serial.printf("[MQTT] DNS resolution failed for %s\n", AQUASENSE_MQTT_HOST);
+    return;
+  }
   String clientId = "Aquasense-" + String(AQUASENSE_DEVICE_ID).substring(0, 8);
-  Serial.printf("[MQTT] Connecting to %s:%d\n", AQUASENSE_MQTT_HOST, AQUASENSE_MQTT_PORT);
+  Serial.printf("[MQTT] Connecting to %s (%s):%d\n",
+                AQUASENSE_MQTT_HOST, resolvedIp.toString().c_str(), AQUASENSE_MQTT_PORT);
   if (mqttClient.connect(clientId.c_str(), AQUASENSE_MQTT_USERNAME, AQUASENSE_MQTT_PASSWORD)) {
     cloudMsg = "MQTT connected";
     Serial.println("[MQTT] TLS connection established");
   } else {
+    const int state = mqttClient.state();
     cloudMsg = "MQTT reconnecting";
-    Serial.printf("[MQTT] Connect failed, state=%d\n", mqttClient.state());
+    Serial.printf("[MQTT] Connect failed, state=%d (%s)\n", state,
+                  state == -2 ? "TCP/TLS connect failed" :
+                  state == -1 ? "connection timeout" :
+                  state == 4 ? "bad credentials" :
+                  state == 5 ? "not authorized" : "broker/network error");
   }
 }

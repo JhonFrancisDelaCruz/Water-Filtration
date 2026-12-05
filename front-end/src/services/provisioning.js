@@ -1,4 +1,9 @@
 import { PermissionsAndroid, Platform } from 'react-native';
+import {
+  clearCurrentCachedAdminAuthorization,
+  makeAdminSessionAuthorization,
+  makeCycleAuthorization,
+} from './adminBleAuthorization';
 
 export const STEPS = [
   'Connecting to ESP32 via Bluetooth',
@@ -13,124 +18,682 @@ export const BLE_SSID = '7a8e0002-4d3b-4c2a-9f61-425541515345';
 export const BLE_PASSWORD = '7a8e0003-4d3b-4c2a-9f61-425541515345';
 export const BLE_COMMAND = '7a8e0004-4d3b-4c2a-9f61-425541515345';
 export const BLE_STATUS = '7a8e0005-4d3b-4c2a-9f61-425541515345';
+export const BLE_TURBIDITY = '7a8e0006-4d3b-4c2a-9f61-425541515345';
+export const BLE_CYCLE = '7a8e0007-4d3b-4c2a-9f61-425541515345';
+export const BLE_MODE = '7a8e0008-4d3b-4c2a-9f61-425541515345';
+export const BLE_ADMIN_CHALLENGE = '7a8e0009-4d3b-4c2a-9f61-425541515345';
+export const BLE_ADMIN_AUTH = '7a8e000a-4d3b-4c2a-9f61-425541515345';
+
+const REQUIRED_PROVISIONING_CHARS = [BLE_SSID, BLE_PASSWORD, BLE_COMMAND, BLE_STATUS];
+const DEFAULT_ATT_MTU = 23;
+const REQUESTED_ATT_MTU = 247;
+const MAX_GATT_ATTRIBUTE_BYTES = 512;
+const SCAN_TIMEOUT_MS = 12000;
+const CONNECT_TIMEOUT_MS = 15000;
 
 let bleInstance = null;
+let bleNitroModule = null;
 let connectedId = null;
-const bytes = (value) => Array.from(unescape(encodeURIComponent(value)), (character) => character.charCodeAt(0));
-const text = (value) => String.fromCharCode(...new Uint8Array(value));
+let connectedDeviceName = '';
+let connectionEpoch = 0;
+let negotiatedMtu = DEFAULT_ATT_MTU;
+let discoveredCharacteristics = [];
+let connectPromise = null;
+let cycleActionPromise = null;
+
+const disconnectListeners = new Set();
+const statusListeners = new Set();
+let sharedStatusSub = null;
+let sharedStatusSubPromise = null;
+
+export const bytes = (value) => Array.from(unescape(encodeURIComponent(value)), (character) => character.charCodeAt(0));
+export const text = (value) => {
+  const arr = value instanceof Uint8Array ? value : new Uint8Array(value || []);
+  let end = arr.length;
+  while (end > 0 && arr[end - 1] === 0) end--;
+  const slice = end === arr.length ? arr : arr.subarray(0, end);
+  if (typeof TextDecoder !== 'undefined') {
+    try {
+      return new TextDecoder('utf-8').decode(slice);
+    } catch {
+      // Fallback to ASCII char decoding below.
+    }
+  }
+  let out = '';
+  for (let i = 0; i < slice.length; i++) out += String.fromCharCode(slice[i]);
+  return out;
+};
+
+function formatRawBytes(value) {
+  const arr = value instanceof Uint8Array ? value : new Uint8Array(value || []);
+  const hex = [];
+  const dec = [];
+  for (let i = 0; i < arr.length; i++) {
+    hex.push(arr[i].toString(16).toUpperCase().padStart(2, '0'));
+    dec.push(String(arr[i]));
+  }
+  return { hex: hex.join(' '), dec: dec.join(' ') };
+}
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const cancelledError = () => Object.assign(new Error('Cancelled'), { code: 'CANCELLED' });
-async function getBle() {
+
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+export function formatBleError(error, fallback = 'Bluetooth operation failed.') {
+  if (!error) return fallback;
+  if (error.code === 'CANCELLED') return 'Cancelled';
+  const raw = String(error.message || '').trim();
+  if (/unauthorized|permission/i.test(raw)) {
+    return 'Bluetooth permission is required. Enable Nearby devices and Location permissions in Android Settings.';
+  }
+  if (/powered\s*off|bluetooth.*off|disabled/i.test(raw)) {
+    return 'Bluetooth is turned off. Enable Bluetooth on your phone and try again.';
+  }
+  if (/not connected/i.test(raw)) {
+    return 'ESP32-S3 is not connected over Bluetooth.';
+  }
+  if (/timeout|timed out/i.test(raw)) {
+    return raw;
+  }
+  return raw || fallback;
+}
+
+export async function getBle() {
   if (!bleInstance) {
-    const { BleNitro } = await import('react-native-ble-nitro');
-    bleInstance = BleNitro.instance();
+    bleNitroModule = await import('react-native-ble-nitro');
+    bleInstance = bleNitroModule.BleNitro.instance();
   }
   return bleInstance;
 }
 
-export async function connectDevice(isCancelled = () => false) {
-  if (Platform.OS === 'android') {
-    const api = Number(Platform.Version);
-    const permissions = api >= 31
-      ? [PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN, PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT, PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION]
-      : [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION];
-    const granted = await PermissionsAndroid.requestMultiple(permissions);
-    if (permissions.some((permission) => granted[permission] !== PermissionsAndroid.RESULTS.GRANTED)) {
-      throw new Error('Bluetooth permission was denied. Allow Nearby devices and try again.');
+export function getNegotiatedMtu() {
+  return getConnectedDeviceId() ? negotiatedMtu : DEFAULT_ATT_MTU;
+}
+
+export function getMaxBlePayloadBytes() {
+  return Math.max(20, getNegotiatedMtu() - 3);
+}
+
+export async function ensureBlePermissions() {
+  if (Platform.OS !== 'android') return;
+  const api = Number(Platform.Version);
+  const permissions = api >= 31
+    ? [
+        PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
+        PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+      ]
+    : [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION];
+  const granted = await PermissionsAndroid.requestMultiple(permissions);
+  const denied = permissions.some((permission) => granted[permission] !== PermissionsAndroid.RESULTS.GRANTED);
+  if (denied) {
+    const neverAskAgain = permissions.some((permission) => granted[permission] === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN);
+    throw new Error(
+      neverAskAgain
+        ? 'Bluetooth permission was permanently denied. Enable Nearby devices and Location permissions in Android Settings.'
+        : 'Bluetooth permission was denied. Allow Nearby devices and Location permissions and try again.'
+    );
+  }
+}
+
+function clearConnectionState() {
+  connectedId = null;
+  connectedDeviceName = '';
+  negotiatedMtu = DEFAULT_ATT_MTU;
+  discoveredCharacteristics = [];
+  sharedStatusSub = null;
+  sharedStatusSubPromise = null;
+  statusListeners.clear();
+}
+
+export function getConnectedDeviceId() {
+  if (!bleInstance || !connectedId) return null;
+  if (!bleInstance.isConnected(connectedId)) {
+    clearConnectionState();
+    return null;
+  }
+  return connectedId;
+}
+
+export function getConnectedDeviceName() {
+  return getConnectedDeviceId() ? connectedDeviceName : '';
+}
+
+export function isBleConnected() {
+  return Boolean(getConnectedDeviceId());
+}
+
+export function subscribeBleDisconnect(listener) {
+  disconnectListeners.add(listener);
+  return () => {
+    disconnectListeners.delete(listener);
+  };
+}
+
+function notifyDisconnectListeners(deviceId, interrupted, error) {
+  for (const listener of [...disconnectListeners]) {
+    try {
+      listener(deviceId, interrupted, error);
+    } catch {
+      // Keep other listeners working if one throws.
     }
   }
-  const ble = await getBle();
-  if (!ble.isBluetoothEnabled()) throw new Error('Turn on Bluetooth and allow nearby-device permission.');
-  const found = await new Promise((resolve, reject) => {
-    let done = false;
-    const poll = setInterval(() => {
-      if (isCancelled() && !done) {
-        done = true; clearTimeout(timeout); clearInterval(poll); ble.stopScan(); reject(cancelledError());
+}
+
+export async function connectDevice(isCancelled = () => false) {
+  const existing = getConnectedDeviceId();
+  if (existing) return existing;
+
+  if (connectPromise) return connectPromise;
+
+  connectPromise = (async () => {
+    await ensureBlePermissions();
+    const ble = await getBle();
+    const bleState = ble.state();
+    if (bleState === 'Unsupported') {
+      throw new Error('This device does not support Bluetooth Low Energy.');
+    }
+    if (bleState === 'Unauthorized') {
+      throw new Error('Bluetooth permission was denied. Enable Nearby devices in Android Settings.');
+    }
+    if (bleState !== 'PoweredOn') {
+      throw new Error('Turn on Bluetooth and allow nearby-device permission.');
+    }
+
+    try {
+      ble.stopScan();
+    } catch {
+      // Ignore if no scan was active.
+    }
+
+    const serviceTarget = BLE_SERVICE.toLowerCase();
+    const scanMode = bleNitroModule?.AndroidScanMode?.LowLatency;
+
+    const found = await new Promise((resolve, reject) => {
+      let done = false;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        clearInterval(poll);
+        try {
+          ble.stopScan();
+        } catch {
+          // Ignore stopScan errors during cleanup.
+        }
+      };
+
+      const poll = setInterval(() => {
+        if (isCancelled() && !done) {
+          done = true;
+          cleanup();
+          reject(cancelledError());
+        }
+      }, 200);
+
+      const timeout = setTimeout(() => {
+        if (!done) {
+          done = true;
+          cleanup();
+          reject(new Error('Aquasense-ESP32 not found. Keep it powered on, nearby, and with Location enabled on older Android devices.'));
+        }
+      }, SCAN_TIMEOUT_MS);
+
+      try {
+        ble.startScan(
+          {
+            serviceUUIDs: [BLE_SERVICE],
+            allowDuplicates: false,
+            ...(scanMode ? { androidScanMode: scanMode } : {}),
+          },
+          (device) => {
+            if (done) return;
+            const matchesName = /aquasense|aqua/i.test(device.name || '');
+            const matchesService = device.serviceUUIDs?.some((u) => u.toLowerCase() === serviceTarget);
+            if (matchesName || matchesService) {
+              done = true;
+              cleanup();
+              console.log(`[BLE] Device discovered: ${device.name || 'Aquasense-ESP32'} (${device.id})`);
+              resolve(device);
+            }
+          },
+          (error) => {
+            if (!done) {
+              done = true;
+              cleanup();
+              reject(new Error(formatBleError(error, 'Bluetooth scan failed.')));
+            }
+          },
+        );
+      } catch (e) {
+        if (!done) {
+          done = true;
+          cleanup();
+          reject(new Error(formatBleError(e, 'Could not start Bluetooth scan.')));
+        }
       }
-    }, 200);
-    const timeout = setTimeout(() => {
-      if (!done) { done = true; clearInterval(poll); ble.stopScan(); reject(new Error('Aquasense device not found. Keep it powered on and nearby.')); }
-    }, 12000);
-    ble.startScan({ serviceUUIDs: [BLE_SERVICE], allowDuplicates: false }, (device) => {
-      if (!done && /aqua/i.test(device.name || '')) {
-        done = true; clearTimeout(timeout); clearInterval(poll); ble.stopScan(); resolve(device);
-      }
-    }, (error) => {
-      if (!done) { done = true; clearTimeout(timeout); clearInterval(poll); reject(error); }
     });
-  });
-  connectedId = await ble.connect(found.id);
-  await ble.discoverServices(connectedId);
-  const services = ble.getServices(connectedId);
-  if (!services.some((uuid) => uuid.toLowerCase() === BLE_SERVICE)) {
-    await ble.disconnect(connectedId); connectedId = null;
-    throw new Error('This ESP32 firmware does not expose the Aquasense Wi-Fi setup service. Update its firmware.');
+
+    if (isCancelled()) throw cancelledError();
+
+    const epoch = ++connectionEpoch;
+    let id;
+    try {
+      id = await withTimeout(
+        ble.connect(found.id, (deviceId, interrupted, error) => {
+          if (epoch !== connectionEpoch) return;
+          console.log(`[BLE] Disconnected: ${deviceId} (interrupted=${Boolean(interrupted)})`);
+          if (connectedId === deviceId) {
+            clearConnectionState();
+          }
+          notifyDisconnectListeners(deviceId, interrupted, error);
+        }),
+        CONNECT_TIMEOUT_MS,
+        'Timed out connecting to Aquasense-ESP32. Move closer and try again.'
+      );
+      console.log(`[BLE] Connected: ${id}`);
+    } catch (e) {
+      await ble.disconnect(found.id).catch(() => {});
+      throw new Error(formatBleError(e, 'Could not connect to Aquasense-ESP32.'));
+    }
+
+    if (isCancelled()) {
+      await ble.disconnect(id).catch(() => {});
+      throw cancelledError();
+    }
+
+    connectedId = id;
+    connectedDeviceName = found.name || 'Aquasense-ESP32';
+    negotiatedMtu = DEFAULT_ATT_MTU;
+
+    // Request larger ATT MTU on Android, but never assume 247 always succeeds.
+    if (Platform.OS === 'android') {
+      try {
+        const mtu = ble.requestMTU(id, REQUESTED_ATT_MTU);
+        if (Number.isFinite(mtu) && mtu >= DEFAULT_ATT_MTU) {
+          negotiatedMtu = mtu;
+        }
+      } catch {
+        negotiatedMtu = DEFAULT_ATT_MTU;
+      }
+    }
+
+    let servicesWithChars;
+    try {
+      servicesWithChars = await ble.getServicesWithCharacteristics(id);
+      console.log(`[BLE] Services discovered: ${servicesWithChars.length}`);
+    } catch (e) {
+      await ble.disconnect(id).catch(() => {});
+      clearConnectionState();
+      throw new Error(formatBleError(e, 'Failed to discover Bluetooth services on ESP32-S3.'));
+    }
+
+    if (isCancelled()) {
+      await ble.disconnect(id).catch(() => {});
+      clearConnectionState();
+      throw cancelledError();
+    }
+
+    const targetService = servicesWithChars.find((svc) => svc.uuid.toLowerCase() === serviceTarget);
+    if (!targetService) {
+      await ble.disconnect(id).catch(() => {});
+      clearConnectionState();
+      throw new Error('This ESP32 firmware does not expose the Aquasense BLE service. Update its firmware.');
+    }
+
+    discoveredCharacteristics = targetService.characteristics.map((uuid) => uuid.toLowerCase());
+    console.log(`[BLE] Characteristics discovered: ${discoveredCharacteristics.length}`);
+    const missing = REQUIRED_PROVISIONING_CHARS.filter((uuid) => !discoveredCharacteristics.includes(uuid.toLowerCase()));
+    if (missing.length > 0) {
+      await ble.disconnect(id).catch(() => {});
+      clearConnectionState();
+      throw new Error('ESP32 BLE service is missing required characteristics. Flash the updated firmware.');
+    }
+
+    return id;
+  })();
+
+  try {
+    return await connectPromise;
+  } finally {
+    connectPromise = null;
   }
 }
 
 export async function disconnectDevice() {
-  if (!bleInstance) return;
+  if (!bleInstance) {
+    clearConnectionState();
+    return;
+  }
   const ble = bleInstance;
-  ble.stopScan();
-  if (connectedId && ble.isConnected(connectedId)) await ble.disconnect(connectedId);
-  connectedId = null;
+  try {
+    ble.stopScan();
+  } catch {
+    // Ignore stopScan errors.
+  }
+  const id = connectedId;
+  connectionEpoch++;
+  clearConnectionState();
+  if (id && ble.isConnected(id)) {
+    await ble.disconnect(id).catch(() => {});
+  }
 }
 
-export async function provisionWifi({ ssid, password }, { onStep, isCancelled }) {
-  const ssidBytes = bytes(ssid.trim());
-  const passwordBytes = bytes(password);
-  if (!ssidBytes.length || ssidBytes.length > 32 || passwordBytes.length > 63) throw new Error('SSID or password is too long.');
-  let subscription;
+export async function getAvailableCharacteristics() {
+  const id = getConnectedDeviceId();
+  if (!id) return [];
+  if (discoveredCharacteristics.length > 0) {
+    return [...discoveredCharacteristics];
+  }
+  const ble = await getBle();
+  discoveredCharacteristics = ble.getCharacteristics(id, BLE_SERVICE).map((uuid) => uuid.toLowerCase());
+  return [...discoveredCharacteristics];
+}
+
+export async function readBleCharacteristic(characteristicUuid) {
+  const id = getConnectedDeviceId();
+  if (!id) throw new Error('ESP32 is not connected over Bluetooth.');
+  const ble = await getBle();
+  const raw = await ble.readCharacteristic(id, BLE_SERVICE, characteristicUuid);
+  return text(raw);
+}
+
+export async function subscribeBleCharacteristic(characteristicUuid, onMessage) {
+  const id = getConnectedDeviceId();
+  if (!id) throw new Error('ESP32 is not connected over Bluetooth.');
+  if (characteristicUuid.toLowerCase() === BLE_STATUS.toLowerCase()) {
+    return subscribeBleStatus(onMessage);
+  }
+  const ble = await getBle();
+  const isTurbidity = characteristicUuid.toLowerCase() === BLE_TURBIDITY.toLowerCase();
+  const sub = await ble.subscribeToCharacteristic(id, BLE_SERVICE, characteristicUuid, (_uuid, value) => {
+    const decoded = text(value);
+    if (isTurbidity) {
+      const { hex, dec } = formatRawBytes(value);
+      console.log(`[BLE] Raw notification bytes (HEX): ${hex}`);
+      console.log(`[BLE] Raw notification bytes (DEC): ${dec}`);
+      console.log(`[BLE] Decoded notification: ${decoded}`);
+    }
+    onMessage(decoded);
+  });
+  if (isTurbidity) {
+    console.log('[BLE] TURBIDITY subscription successful');
+  }
+  return sub;
+}
+
+/**
+ * Multiplexes BLE_STATUS notifications so live monitoring, Wi-Fi provisioning,
+ * and filtration cycle acknowledgments never overwrite or unsubscribe each other.
+ */
+export async function subscribeBleStatus(listener) {
+  const id = getConnectedDeviceId();
+  if (!id) throw new Error('ESP32 is not connected over Bluetooth.');
+  const ble = await getBle();
+
+  if (!sharedStatusSub) {
+    if (!sharedStatusSubPromise) {
+      sharedStatusSubPromise = ble
+        .subscribeToCharacteristic(id, BLE_SERVICE, BLE_STATUS, (_uuid, value) => {
+          const message = text(value);
+          for (const cb of [...statusListeners]) {
+            try {
+              cb(message);
+            } catch {
+              // Keep other listeners running if one throws.
+            }
+          }
+        })
+        .then((sub) => {
+          sharedStatusSub = sub;
+          console.log('[BLE] STATUS subscription successful');
+          return sub;
+        })
+        .finally(() => {
+          sharedStatusSubPromise = null;
+        });
+    }
+    await sharedStatusSubPromise;
+  }
+
+  statusListeners.add(listener);
+  return {
+    remove: async () => {
+      statusListeners.delete(listener);
+      if (statusListeners.size === 0 && sharedStatusSub) {
+        const sub = sharedStatusSub;
+        sharedStatusSub = null;
+        await sub.remove().catch(() => {});
+      }
+    },
+  };
+}
+
+export async function writeBleCharacteristic(characteristicUuid, value, withResponse = true) {
+  const id = getConnectedDeviceId();
+  if (!id) throw new Error('ESP32 is not connected over Bluetooth.');
+  const payload = Array.isArray(value) ? value : bytes(String(value));
+  if (payload.length > MAX_GATT_ATTRIBUTE_BYTES) {
+    throw new Error(`BLE payload (${payload.length} bytes) exceeds GATT limit.`);
+  }
+  if (!withResponse && payload.length > getMaxBlePayloadBytes()) {
+    throw new Error(`Unacknowledged BLE write (${payload.length} bytes) exceeds negotiated MTU payload (${getMaxBlePayloadBytes()} bytes).`);
+  }
+  const ble = await getBle();
+  return ble.writeCharacteristic(id, BLE_SERVICE, characteristicUuid, payload, withResponse);
+}
+
+export async function writeBleCommand(command, withResponse = true) {
+  return writeBleCharacteristic(BLE_COMMAND, command, withResponse);
+}
+
+export async function clearBleAdminSession() {
+  if (!isBleConnected()) return;
+  await writeBleCommand('ADMIN_CLEAR');
+}
+
+async function writeBleAdminAuthorization(payload, expectedResponse) {
+  const maxPayloadBytes = getMaxBlePayloadBytes();
+  const chunkDataBytes = maxPayloadBytes - 6;
+  if (chunkDataBytes < 1) {
+    throw new Error('Bluetooth MTU is too small for Admin authorization.');
+  }
+  const chunkCount = Math.ceil(payload.length / chunkDataBytes);
+  if (chunkCount > 255) {
+    throw new Error('Admin authorization exceeds the BLE transfer limit.');
+  }
+  for (let index = 0; index < chunkCount; index++) {
+    const header = `~${index.toString(16).padStart(2, '0')}${chunkCount.toString(16).padStart(2, '0')}:`;
+    const start = index * chunkDataBytes;
+    await writeBleCharacteristic(
+      BLE_ADMIN_AUTH,
+      `${header}${payload.slice(start, start + chunkDataBytes)}`,
+      true,
+    );
+  }
+  const response = await readBleCharacteristic(BLE_ADMIN_AUTH);
+  if (response !== expectedResponse) {
+    const error = new Error(`ESP32 did not authorize this Admin operation (${response || 'no response'}).`);
+    error.authorizationResponse = response;
+    throw error;
+  }
+}
+
+async function sendAdminAuthorization(material, expectedResponse) {
+  if (material.trustUpdate) {
+    await writeBleAdminAuthorization(material.trustUpdate, 'ADMIN_OK|TRUST_SYNC');
+  }
+  if (!material.authorization) {
+    throw new Error('Current device policy does not grant Admin BLE control.');
+  }
   try {
-    const ble = await getBle();
-    if (!connectedId || !ble.isConnected(connectedId)) {
+    await writeBleAdminAuthorization(material.authorization, expectedResponse);
+  } catch (error) {
+    if (/ADMIN_FAIL\|(CERT_EXPIRED|CERT_NOT_YET_VALID|REVOKED|CERT)$/.test(error?.authorizationResponse || '')) {
+      await clearCurrentCachedAdminAuthorization();
+    }
+    throw error;
+  }
+}
+
+export async function authorizeBleAdminSession() {
+  const challenge = await readBleCharacteristic(BLE_ADMIN_CHALLENGE);
+  const authorization = await makeAdminSessionAuthorization(challenge);
+  await sendAdminAuthorization(authorization, 'ADMIN_OK|SESSION');
+}
+
+function mapProvisionFailureReason(reason) {
+  switch (String(reason || '').trim()) {
+    case 'SSID_OR_PASSWORD':
+      return 'Invalid Wi-Fi SSID or password length.';
+    case 'WIFI_TIMEOUT':
+      return 'ESP32 could not connect to the Wi-Fi router within 45 seconds. Check the 2.4 GHz SSID, password, and router range.';
+    case 'WIFI_OR_INTERNET':
+      return 'Could not connect to Wi-Fi within 45 seconds. Check your 2.4 GHz credentials and router range.';
+    case 'SERVER_CONFIG':
+      return 'ESP32 Supabase URL configuration is invalid.';
+    case 'SAVE':
+      return 'ESP32 could not save the Wi-Fi credentials to flash storage.';
+    default:
+      return reason ? `Wi-Fi setup failed (${reason}).` : 'Wi-Fi connection failed.';
+  }
+}
+
+export async function provisionWifi({ ssid, password }, { onStep, isCancelled, isAdmin = false }) {
+  if (!isAdmin) throw new Error('Verified Admin access is required to configure device Wi-Fi.');
+  const trimmedSsid = ssid.trim();
+  const ssidBytes = bytes(trimmedSsid);
+  const passwordBytes = bytes(password);
+  if (!ssidBytes.length || ssidBytes.length > 32 || passwordBytes.length > 63) {
+    throw new Error('SSID must be 1–32 bytes and password at most 63 bytes.');
+  }
+  const hadExistingConnection = isBleConnected();
+  let statusSub;
+  let disconnectSub;
+  let provisioned = false;
+  try {
+    if (!getConnectedDeviceId()) {
       onStep(0);
       await connectDevice(isCancelled);
     }
     if (isCancelled()) throw cancelledError();
-    const id = connectedId;
+
+    await authorizeBleAdminSession();
     onStep(1);
-    await ble.writeCharacteristic(id, BLE_SERVICE, BLE_SSID, ssidBytes, true);
-    await ble.writeCharacteristic(id, BLE_SERVICE, BLE_PASSWORD, passwordBytes, true);
-    subscription = await ble.subscribeToCharacteristic(id, BLE_SERVICE, BLE_STATUS, (_uuid, value) => {
-      // The promise below observes this callback through a resolver attached immediately after.
-      statusListener?.(text(value));
-    });
+    await writeBleCharacteristic(BLE_SSID, ssidBytes, true);
+    console.log(`[BLE] SSID write successful (${ssidBytes.length} bytes)`);
+    await writeBleCharacteristic(BLE_PASSWORD, passwordBytes, true);
+    console.log(`[BLE] Password write successful (${passwordBytes.length} bytes)`);
+
+    if (isCancelled()) throw cancelledError();
+
     onStep(2);
-    const result = await new Promise((resolve, reject) => {
+    const outcome = await new Promise((resolve, reject) => {
       let settled = false;
-      const timeout = setTimeout(() => finish(new Error('The ESP32 did not confirm Wi-Fi within 45 seconds.'), true), 45000);
+      let wifiConnected = false;
+      let timeout;
+      let cancellationTimer;
+
       const finish = (value, failed = false) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
+        clearInterval(cancellationTimer);
         if (failed) reject(value);
         else resolve(value);
       };
-      statusListener = (message) => {
-        if (message.startsWith('OK')) finish(message);
-        else if (message.startsWith('FAIL')) finish(new Error(message.slice(5) || 'Wi-Fi connection failed.'), true);
-      };
-      if (isCancelled()) return finish(cancelledError(), true);
-      void ble.writeCharacteristic(id, BLE_SERVICE, BLE_COMMAND, bytes('CONNECT'), true)
-        .catch((error) => finish(error, true));
-      const cancellationTimer = setInterval(() => {
+
+      timeout = setTimeout(() => {
+        if (wifiConnected) {
+          finish({
+            result: 'READY|NO_HTTPS',
+            httpsVerified: false,
+            cloudWarning: 'Wi-Fi connected, but verified HTTPS/Supabase is not reachable yet.',
+          });
+        } else {
+          finish(new Error('The ESP32 did not confirm Wi-Fi connection within 45 seconds.'), true);
+        }
+      }, 45000);
+
+      cancellationTimer = setInterval(() => {
         if (isCancelled()) finish(cancelledError(), true);
-        if (settled) clearInterval(cancellationTimer);
-      }, 250);
+      }, 200);
+
+      void (async () => {
+        try {
+          disconnectSub = subscribeBleDisconnect(() => {
+            if (wifiConnected) {
+              finish({
+                result: 'WIFI_CONNECTED',
+                httpsVerified: false,
+                cloudWarning: 'Wi-Fi connected, but Bluetooth disconnected before internet verification finished.',
+              });
+            } else {
+              finish(new Error('Bluetooth disconnected during Wi-Fi setup.'), true);
+            }
+          });
+
+          statusSub = await subscribeBleStatus((message) => {
+            console.log(`[WIFI] ESP32 connection status received: ${message}`);
+            if (message === 'CONNECTING') {
+              onStep(2);
+            } else if (message === 'WIFI_CONNECTED') {
+              wifiConnected = true;
+              onStep(3);
+            } else if (message === 'INTERNET_CHECKING') {
+              wifiConnected = true;
+              onStep(3);
+            } else if (message === 'READY' || message === 'OK') {
+              wifiConnected = true;
+              onStep(3);
+              finish({ result: message, httpsVerified: true, cloudWarning: '' });
+            } else if (message === 'READY|NO_HTTPS' || message === 'WARN:HTTPS_UNAVAILABLE') {
+              wifiConnected = true;
+              onStep(3);
+              finish({
+                result: message,
+                httpsVerified: false,
+                cloudWarning: 'Wi-Fi connected, but verified HTTPS/Supabase is not reachable yet.',
+              });
+            } else if (message.startsWith('FAIL:')) {
+              finish(new Error(mapProvisionFailureReason(message.slice(5))), true);
+            } else if (message.startsWith('FAIL')) {
+              finish(new Error('Wi-Fi connection failed.'), true);
+            }
+          });
+
+          if (isCancelled()) return finish(cancelledError(), true);
+          await writeBleCommand('CONNECT', true);
+          console.log('[BLE] Provisioning command sent: CONNECT');
+        } catch (error) {
+          finish(new Error(formatBleError(error, 'Failed to send Wi-Fi setup command.')), true);
+        }
+      })();
     });
-    onStep(3);
-    await delay(300);
+
+    await delay(250);
     onStep(4);
-    return { ssid, result };
+    provisioned = true;
+    return {
+      ssid: trimmedSsid,
+      result: outcome.result,
+      httpsVerified: outcome.httpsVerified,
+      cloudWarning: outcome.cloudWarning,
+    };
   } finally {
-    statusListener = null;
-    if (subscription) await subscription.remove();
-    await disconnectDevice();
+    if (disconnectSub) disconnectSub();
+    if (statusSub) await statusSub.remove().catch(() => {});
+    if (!provisioned && !hadExistingConnection) {
+      await disconnectDevice().catch(() => {});
+    }
   }
 }
 
-function newOperationId() {
+export function newOperationId() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (token) => {
     const value = Math.floor(Math.random() * 16);
@@ -138,41 +701,90 @@ function newOperationId() {
   });
 }
 
-export async function sendFiltrationCycleAction(action, cycleId = '') {
+const CYCLE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function sendFiltrationCycleAction(action, cycleId = '', { isAdmin = false, keepConnected = false } = {}) {
+  if (!isAdmin) throw new Error('Verified Admin access is required to control filtration cycles.');
   if (!['start', 'complete', 'cancel'].includes(action)) throw new Error('Unknown filtration cycle action.');
   if (action !== 'start' && !cycleId) throw new Error('Select the active cycle first.');
-  let subscription;
+  if (action !== 'start' && cycleId !== 'offline' && !CYCLE_ID_RE.test(cycleId)) {
+    throw new Error('The selected filtration cycle ID is invalid.');
+  }
+  if (cycleActionPromise) {
+    throw new Error('Another filtration cycle request is already in progress.');
+  }
+
+  cycleActionPromise = (async () => {
+    const hadExistingConnection = isBleConnected();
+    let statusSub;
+    let disconnectSub;
+    try {
+      if (!getConnectedDeviceId()) await connectDevice();
+      const operationId = newOperationId();
+      const command = `CYCLE|${action}|${cycleId}|${operationId}`;
+
+      const ack = await new Promise((resolve, reject) => {
+        let settled = false;
+        let timeout;
+
+        const finish = (value, failed = false) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          if (failed) reject(value);
+          else resolve(value);
+        };
+
+        timeout = setTimeout(
+          () => finish(new Error('The ESP32 did not confirm the cycle action within 30 seconds.'), true),
+          30000
+        );
+
+        void (async () => {
+          try {
+            disconnectSub = subscribeBleDisconnect(() => {
+              finish(new Error('Bluetooth disconnected before the ESP32 confirmed the cycle action.'), true);
+            });
+
+            statusSub = await subscribeBleStatus((message) => {
+              if (message === `CYCLE_OK|${action}`) {
+                finish(message);
+              } else if (message.startsWith('CYCLE_FAIL|')) {
+                const reason = message.slice(11);
+                const friendly = reason === 'ACTIVE'
+                  ? 'A filtration cycle is already in progress on the ESP32.'
+                  : reason === 'NO_ACTIVE'
+                    ? 'No active filtration cycle was found on the ESP32.'
+                    : reason === 'BUSY'
+                      ? 'ESP32 is busy processing another cycle command. Try again.'
+                      : `ESP32 cycle request failed (${reason}).`;
+                finish(new Error(friendly), true);
+              }
+            });
+
+            const challenge = await readBleCharacteristic(BLE_ADMIN_CHALLENGE);
+            const authorization = await makeCycleAuthorization(command, challenge);
+            await sendAdminAuthorization(authorization, 'ADMIN_OK|CYCLE');
+            await writeBleCommand(command, true);
+          } catch (error) {
+            finish(new Error(formatBleError(error, 'Failed to send filtration cycle command.')), true);
+          }
+        })();
+      });
+
+      return { ack, operationId };
+    } finally {
+      if (disconnectSub) disconnectSub();
+      if (statusSub) await statusSub.remove().catch(() => {});
+      if (!keepConnected && !hadExistingConnection) {
+        await disconnectDevice().catch(() => {});
+      }
+    }
+  })();
+
   try {
-    const ble = await getBle();
-    if (!connectedId || !ble.isConnected(connectedId)) await connectDevice();
-    const id = connectedId;
-    subscription = await ble.subscribeToCharacteristic(id, BLE_SERVICE, BLE_STATUS, (_uuid, value) => {
-      statusListener?.(text(value));
-    });
-    const operationId = newOperationId();
-    const command = `CYCLE|${action}|${cycleId}|${operationId}`;
-    return await new Promise((resolve, reject) => {
-      let settled = false;
-      const timeout = setTimeout(() => finish(new Error('The ESP32 did not confirm the cycle action.'), true), 30000);
-      const finish = (value, failed = false) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        if (failed) reject(value);
-        else resolve(value);
-      };
-      statusListener = (message) => {
-        if (message === `CYCLE_OK|${action}`) finish(message);
-        else if (message.startsWith('CYCLE_FAIL|')) finish(new Error(`ESP32 cycle request failed (${message.slice(11)}).`), true);
-      };
-      void ble.writeCharacteristic(id, BLE_SERVICE, BLE_COMMAND, bytes(command), true)
-        .catch((error) => finish(error, true));
-    });
+    return await cycleActionPromise;
   } finally {
-    statusListener = null;
-    if (subscription) await subscription.remove();
-    await disconnectDevice();
+    cycleActionPromise = null;
   }
 }
-
-let statusListener = null;

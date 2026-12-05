@@ -1,0 +1,6 @@
+{
+  "name": "aquasense-admin-crypto",
+  "version": "1.0.0",
+  "description": "Hardware-backed P-256 signing keys for AquaSense BLE Admin authorization",
+  "license": "UNLICENSED"
+}

@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["AquasenseAdminCryptoModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.aquasenseadmincrypto.AquasenseAdminCryptoModule"]
+  }
+}

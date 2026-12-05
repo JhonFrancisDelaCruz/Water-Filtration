@@ -36,7 +36,7 @@ function pointKey(point) {
   return String(point.id ?? point.device_reading_id ?? `${point.time}:${point.value}`);
 }
 
-export default function TurbidityChart({ data }) {
+export default function TurbidityChart({ data, unit = 'ADC', maxValue = ADC_MAX }) {
   const { dark } = useTheme();
   const colors = getColors(dark);
   const [width, setWidth] = useState(0);
@@ -47,20 +47,26 @@ export default function TurbidityChart({ data }) {
   const hasPositionedInitially = useRef(false);
   const isAtLatest = useRef(true);
   const isUserScrolling = useRef(false);
+  const scaleMax = Number.isFinite(maxValue) && maxValue > 0 ? maxValue : ADC_MAX;
+  const yTicks = unit === 'ADC' && scaleMax === ADC_MAX
+    ? Y_TICKS
+    : [scaleMax, scaleMax * 0.75, scaleMax * 0.5, scaleMax * 0.25, 0];
 
   const points = useMemo(() => data
     .map((point) => ({
       ...point,
-      value: Number(point.value),
+      value: point.value === null || point.value === undefined || point.value === ''
+        ? NaN
+        : Number(point.value),
       time: point.timestamp ? Date.parse(point.timestamp) : NaN,
     }))
     .filter((point) => (
       Number.isFinite(point.value)
       && point.value >= ADC_MIN
-      && point.value <= ADC_MAX
+      && point.value <= scaleMax
       && Number.isFinite(point.time)
     ))
-    .sort((a, b) => a.time - b.time), [data]);
+    .sort((a, b) => a.time - b.time), [data, scaleMax]);
   const latestPoint = points[points.length - 1];
   const latestPointKey = latestPoint
     ? `${pointKey(latestPoint)}:${latestPoint.value}`
@@ -82,7 +88,7 @@ export default function TurbidityChart({ data }) {
         : index / Math.max(points.length - 1, 1)
     )
   );
-  const getY = (value) => PAD.top + ((ADC_MAX - value) / ADC_MAX) * plotHeight;
+  const getY = (value) => PAD.top + ((scaleMax - value) / scaleMax) * plotHeight;
   const linePath = createLinePath(points, getX, getY);
   const areaPath = points.length > 1
     ? `${linePath} L ${getX(points[points.length - 1], points.length - 1)} ${PAD.top + plotHeight} L ${getX(points[0], 0)} ${PAD.top + plotHeight} Z`
@@ -158,9 +164,9 @@ export default function TurbidityChart({ data }) {
               fill={colors.mutedText}
               textAnchor="start"
             >
-              ADC
+              {unit}
             </SvgText>
-            {Y_TICKS.map((value) => {
+            {yTicks.map((value) => {
               const y = getY(value);
               return (
                 <React.Fragment key={value}>
@@ -181,7 +187,7 @@ export default function TurbidityChart({ data }) {
                     textAnchor="end"
                     alignmentBaseline="middle"
                   >
-                    {value.toLocaleString()}
+                    {value.toLocaleString(undefined, { maximumFractionDigits: unit === 'ADC' ? 0 : 1 })}
                   </SvgText>
                 </React.Fragment>
               );
@@ -216,7 +222,7 @@ export default function TurbidityChart({ data }) {
                 </LinearGradient>
               </Defs>
 
-              {Y_TICKS.map((value) => {
+              {yTicks.map((value) => {
                 const y = getY(value);
                 return (
                   <Line
@@ -251,23 +257,6 @@ export default function TurbidityChart({ data }) {
 
                 return (
                   <React.Fragment key={`${pointKey(point)}-${index}`}>
-                    <Circle
-                      cx={x}
-                      cy={y}
-                      r={3}
-                      fill={colors.accent}
-                      stroke={colors.card}
-                      strokeWidth={1.2}
-                    />
-                    {isLatest && (
-                      <Circle
-                        cx={x}
-                        cy={y}
-                        r={8}
-                        fill={colors.accent}
-                        fillOpacity={0.16}
-                      />
-                    )}
                     {isLatest && (
                       <Circle
                         cx={x}
@@ -289,7 +278,7 @@ export default function TurbidityChart({ data }) {
                         setSelectedKey(key);
                       }}
                       accessibilityRole="button"
-                      accessibilityLabel={`${point.value} ADC at ${new Date(point.time).toLocaleString([], {
+                      accessibilityLabel={`${point.value} ${unit} at ${new Date(point.time).toLocaleString([], {
                         timeZone: TIME_ZONE,
                         year: 'numeric',
                         month: 'short',
@@ -345,7 +334,7 @@ export default function TurbidityChart({ data }) {
           }}
         >
           <Text style={{ color: colors.textStrong, fontSize: 12, fontWeight: '700' }}>
-            {selectedIsAverage ? 'Average' : 'Reading'}: {String(selectedPoint.value)} ADC
+            {selectedIsAverage ? 'Average' : 'Reading'}: {String(selectedPoint.value)} {unit}
           </Text>
           <Text style={{ color: colors.mutedText, fontSize: 9, marginTop: 2 }}>
             {selectedIsAverage ? 'Bucket starting ' : ''}{new Date(selectedPoint.time).toLocaleString([], {

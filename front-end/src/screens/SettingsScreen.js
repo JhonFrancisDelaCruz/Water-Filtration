@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { View, Text, ScrollView, Switch, Pressable, StyleSheet } from 'react-native';
+import { Alert, View, Text, ScrollView, Switch, Pressable, StyleSheet } from 'react-native';
 import Card from '../components/Card';
 import Row, { ValueText } from '../components/Row';
 import Button from '../components/Button';
@@ -11,6 +11,7 @@ import { colors, getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
 import { getDeviceActivity, isBackendConfigured } from '../services/supabase';
+import { useAuth } from '../services/auth';
 
 const NOTIFICATIONS = [
   { key: 'turbidity', label: 'High turbidity alerts', sub: 'When readings pass the warning level' },
@@ -19,10 +20,26 @@ const NOTIFICATIONS = [
   { key: 'restored', label: 'Normal condition restored', sub: 'When water returns to normal' },
 ];
 
-export default function SettingsScreen({ onOpenWifi, onOpenAbout }) {
-  const { device, error } = useAquasense();
-  const { latest, now } = useMqtt();
-  const activity = getDeviceActivity(device, latest, now);
+export default function SettingsScreen({ onOpenWifi, onOpenAbout, onOpenAdminSignIn, onSignOut }) {
+  const {
+    device,
+    error,
+    connectionMode,
+    activeLatest,
+    activeActivity,
+    bleStatus,
+    bleError,
+    connectBle,
+    disconnectBle,
+    unsyncedCount,
+    syncStatus,
+    syncError,
+    syncOfflineData,
+  } = useAquasense();
+  const { latest: mqttLatest, now } = useMqtt();
+  const latest = connectionMode === 'bluetooth_offline' ? activeLatest : (mqttLatest || activeLatest);
+  const activity = connectionMode === 'bluetooth_offline' ? activeActivity : getDeviceActivity(device, latest, now);
+  const [bleBusy, setBleBusy] = useState(false);
   const [alerts, setAlerts] = useState({ turbidity: true, disconnected: true, sensor: true, restored: false });
   useEffect(() => {
     let active = true;
@@ -36,13 +53,56 @@ export default function SettingsScreen({ onOpenWifi, onOpenAbout }) {
     return () => { active = false; clearTimeout(timer); };
   }, []);
   const { dark, setDark } = useTheme();
+  const { user, isAdmin, accessRole } = useAuth();
   const palette = getColors(dark);
+  const accessLabel = isAdmin
+    ? 'Admin'
+    : accessRole === 'viewer'
+      ? 'Viewer'
+      : user
+        ? 'Checking'
+        : 'Viewer';
 
   const toggle = async (key) => {
     const next = { ...alerts, [key]: !alerts[key] };
     setAlerts(next);
     try { await AsyncStorage.setItem('aquasense.notification.preferences', JSON.stringify(next)); }
     catch { /* Keep this session's choice if local storage is unavailable. */ }
+  };
+
+  const handleToggleBle = async () => {
+    setBleBusy(true);
+    try {
+      if (bleStatus === 'connected') await disconnectBle();
+      else await connectBle();
+    } catch {
+      // bleError displays any failure message.
+    } finally {
+      setBleBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    let disconnectError = null;
+    let signOutError = null;
+    if (isAdmin) {
+      try {
+        await disconnectBle();
+      } catch (error) {
+        disconnectError = error;
+      }
+    }
+    try {
+      await onSignOut?.();
+    } catch (error) {
+      signOutError = error;
+    }
+    if (signOutError || disconnectError) {
+      Alert.alert(
+        signOutError ? 'Sign out failed' : 'Bluetooth disconnect warning',
+        signOutError?.message || disconnectError?.message || 'Admin access could not be cleared.',
+      );
+    }
   };
 
   return (
@@ -54,6 +114,38 @@ export default function SettingsScreen({ onOpenWifi, onOpenAbout }) {
       <Text style={[styles.title, { color: palette.textStrong }]}>Settings</Text>
       <Text style={[styles.subtitle, { color: palette.mutedText }]}>Manage your app and device preferences</Text>
 
+      <Card title="Device Access" icon="user" style={styles.card}>
+        <Row
+          label="Current access mode"
+          right={<StatusPill
+            text={accessLabel}
+            tone={isAdmin ? 'green' : 'blue'}
+          />}
+        />
+        {user ? <Row label="Signed in as" right={<ValueText>{user.email || 'AquaSense account'}</ValueText>} /> : null}
+        <Text style={[styles.note, { color: palette.mutedText, marginTop: 4 }]}>
+          Local Viewer monitoring works without signing in. Cloud access requires a server-managed device assignment; Viewer is read-only.
+        </Text>
+        <View style={styles.buttons}>
+          {user ? (
+            <Button
+              title={isAdmin ? 'Admin Sign Out' : 'Sign Out'}
+              variant="ghost"
+              onPress={() => Alert.alert(
+                isAdmin ? 'Sign out of Admin mode?' : 'Sign out of AquaSense?',
+                'Offline readings, cycles, alerts, and history will remain saved on this device.',
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Sign out', style: 'destructive', onPress: () => { void handleSignOut(); } },
+                ],
+              )}
+            />
+          ) : (
+            <Button title="Sign In" icon="user" onPress={onOpenAdminSignIn} />
+          )}
+        </View>
+      </Card>
+
       <Card title="Monitoring Settings" icon="sliders" style={styles.card}>
         <Row label="Measurement unit" sub="Raw ADC counts (not NTU)" right={<ValueText>0–4095</ValueText>} />
         <Row label="Water status limits" sub="Set in firmware after calibration" right={<ValueText>Not calibrated</ValueText>} />
@@ -62,22 +154,53 @@ export default function SettingsScreen({ onOpenWifi, onOpenAbout }) {
       <Card title="Device & Connectivity" icon="cpu" style={[styles.card, { paddingBottom: 16 }]}>
         <Row label="Connected device" right={<ValueText>{device?.device_name || 'Aquasense ESP32-S3'}</ValueText>} />
         <Row
+          label="Connection mode"
+          right={
+            <StatusPill
+              text={connectionMode === 'bluetooth_offline' ? 'Bluetooth Offline' : connectionMode === 'wifi_online' ? 'Wi-Fi Online' : 'Disconnected'}
+              tone={connectionMode === 'bluetooth_offline' ? 'blue' : connectionMode === 'wifi_online' ? 'green' : 'red'}
+            />
+          }
+        />
+        <Row
           label="Device status"
           right={<StatusPill text={activity.isOnline ? 'Online' : latest ? 'Offline' : 'Waiting for reading'} tone={activity.isOnline ? 'green' : 'red'} />}
         />
-        <Row label="Last server contact" right={<ValueText>{activity.lastSeen ? activity.lastSeen.toLocaleString() : 'No reading received yet'}</ValueText>} />
+        <Row label="Last reading" right={<ValueText>{activity.lastSeen ? activity.lastSeen.toLocaleString() : 'No reading received yet'}</ValueText>} />
         <Row label="Device record" right={<ValueText>{device?.id ? `${device.id.slice(0, 8)}…` : 'Not found'}</ValueText>} />
         <Row
-          label="Cloud access"
-          right={<StatusPill text={latest ? 'Readings received' : 'No readings yet'} tone={latest ? 'green' : 'red'} />}
+          label="Offline sync queue"
+          right={
+            <StatusPill
+              text={syncStatus === 'syncing' ? 'Synchronizing Data' : syncStatus === 'error' ? 'Sync Error' : unsyncedCount > 0 ? `${unsyncedCount} pending` : 'Synced'}
+              tone={syncStatus === 'error' ? 'red' : syncStatus === 'syncing' ? 'blue' : unsyncedCount > 0 ? 'blue' : 'green'}
+            />
+          }
         />
+        {(bleError && bleStatus !== 'connected') ? <Text style={[styles.note, { color: palette.danger }]}>{bleError}</Text> : null}
+        {syncError ? <Text style={[styles.note, { color: palette.danger }]}>{syncError}</Text> : null}
         {(error || !isBackendConfigured) ? <Text style={[styles.note, { color: palette.mutedText }]}>{error || 'Set the Supabase URL, anon key, and device row UUID in front-end/.env.'}</Text> : null}
         <View style={styles.buttons}>
-          <Button title="Change Wi-Fi Connection" icon="wifi" onPress={onOpenWifi} />
-          <Button title="Configure Device via Bluetooth" icon="bluetooth" variant="ghost" onPress={onOpenWifi} />
+          <Button
+            title={bleBusy || bleStatus === 'connecting' ? 'Connecting Bluetooth…' : bleStatus === 'connected' ? 'Disconnect Bluetooth (Offline Mode)' : 'Connect Bluetooth (Offline Mode)'}
+            icon="bluetooth"
+            variant={bleStatus === 'connected' ? 'ghost' : 'primary'}
+            disabled={bleBusy || bleStatus === 'connecting'}
+            onPress={handleToggleBle}
+          />
+          {isAdmin && unsyncedCount > 0 ? (
+            <Button
+              title={syncStatus === 'syncing' ? 'Synchronizing Data…' : `Sync Offline Data (${unsyncedCount})`}
+              icon="refresh"
+              variant="ghost"
+              disabled={syncStatus === 'syncing'}
+              onPress={() => { void syncOfflineData(); }}
+            />
+          ) : null}
+          {isAdmin ? <Button title="Change Wi-Fi Connection" icon="wifi" variant="ghost" onPress={onOpenWifi} /> : null}
         </View>
         <Text style={[styles.note, { color: palette.mutedText }]}>
-          Bluetooth is only used to send new Wi-Fi details to your ESP32-S3. Sensor data always travels over Wi-Fi.
+          Bluetooth monitoring works in Viewer mode without internet. Admin-only Wi-Fi setup and offline synchronization require verified Admin access.
         </Text>
       </Card>
 

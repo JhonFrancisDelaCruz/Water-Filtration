@@ -7,7 +7,8 @@ import StatusPill from '../components/StatusPill';
 import Stepper from '../components/Stepper';
 import { TOP } from '../components/Header';
 import { colors, getColors, shadow, useTheme } from '../constants/theme';
-import { STEPS, connectDevice, disconnectDevice, provisionWifi } from '../services/provisioning';
+import { useAuth } from '../services/auth';
+import { STEPS, connectDevice, disconnectDevice, isBleConnected, provisionWifi, subscribeBleDisconnect } from '../services/provisioning';
 
 
 function Field({ label, icon, right, focused, ...inputProps }) {
@@ -27,8 +28,9 @@ function Field({ label, icon, right, focused, ...inputProps }) {
 
 export default function WifiConfigScreen({ onBack }) {
   const { dark } = useTheme();
+  const { isAdmin } = useAuth();
   const palette = getColors(dark);
-  const [deviceConnected, setDeviceConnected] = useState(false);
+  const [deviceConnected, setDeviceConnected] = useState(() => isBleConnected());
   const [deviceBusy, setDeviceBusy] = useState(false);
   const [deviceError, setDeviceError] = useState('');
 
@@ -41,15 +43,26 @@ export default function WifiConfigScreen({ onBack }) {
   const [phase, setPhase] = useState('form'); // 'form' | 'running' | 'success' | 'failed'
   const [step, setStep] = useState(0);
   const [error, setError] = useState('');
+  const [httpsVerified, setHttpsVerified] = useState(true);
+  const [cloudWarning, setCloudWarning] = useState('');
 
   const mounted = useRef(true);
   const cancelled = useRef(false);
+  const provisionedRef = useRef(false);
+  const wasConnectedOnMount = useRef(isBleConnected());
   useEffect(() => {
     mounted.current = true;
+    const preserveExistingBle = wasConnectedOnMount.current;
+    const unsubDisconnect = subscribeBleDisconnect(() => {
+      if (mounted.current) setDeviceConnected(false);
+    });
     return () => {
       mounted.current = false;
       cancelled.current = true;
-      void disconnectDevice().catch(() => {});
+      unsubDisconnect();
+      if (!preserveExistingBle && !provisionedRef.current) {
+        void disconnectDevice().catch(() => {});
+      }
     };
   }, []);
 
@@ -71,19 +84,30 @@ export default function WifiConfigScreen({ onBack }) {
   };
 
   const handleSave = async () => {
+    if (!isAdmin) {
+      setError('Verified Admin access is required to configure device Wi-Fi.');
+      setPhase('failed');
+      return;
+    }
     cancelled.current = false;
     setError('');
+    setHttpsVerified(true);
+    setCloudWarning('');
     setStep(0);
     setPhase('running');
     try {
-      await provisionWifi(
+      const outcome = await provisionWifi(
         { ssid: ssid.trim(), password },
         {
           onStep: (i) => mounted.current && setStep(i),
           isCancelled: () => cancelled.current,
+          isAdmin,
         }
       );
       if (!mounted.current) return;
+      provisionedRef.current = true;
+      setHttpsVerified(outcome?.httpsVerified !== false);
+      setCloudWarning(outcome?.cloudWarning || '');
       setStep(STEPS.length);
       setDeviceConnected(true);
       setPhase('success');
@@ -103,6 +127,18 @@ export default function WifiConfigScreen({ onBack }) {
   };
 
   const canSave = ssid.trim().length > 0;
+
+  if (!isAdmin) {
+    return (
+      <View style={[styles.screen, styles.accessDenied, { backgroundColor: palette.surface }]}>
+        <Text style={[styles.title, { color: palette.textStrong }]}>Admin access required</Text>
+        <Text style={[styles.subtitle, { color: palette.mutedText }]}>
+          Wi-Fi configuration is available only in verified Admin mode.
+        </Text>
+        <Button title="Back to Settings" onPress={onBack} />
+      </View>
+    );
+  }
 
   return (
     <ScrollView
@@ -245,7 +281,11 @@ export default function WifiConfigScreen({ onBack }) {
                 <Icon name="check" size={44} color={colors.success} strokeWidth={2.4} />
               </View>
               <Text style={styles.okTitle}>Wi-Fi Connected</Text>
-              <Text style={styles.okText}>Your ESP32-S3 joined the new network and verified HTTPS access. Valid calibrated readings sync over Wi-Fi.</Text>
+              <Text style={styles.okText}>
+                {httpsVerified
+                  ? 'Your ESP32-S3 joined the new network and verified HTTPS access. Valid calibrated readings sync over Wi-Fi.'
+                  : (cloudWarning || 'Your ESP32-S3 joined the Wi-Fi network, but HTTPS verification is currently unavailable.')}
+              </Text>
             </View>
             <View style={styles.sumRow}>
               <Text style={styles.sumLabel}>Connected network</Text>
@@ -257,12 +297,12 @@ export default function WifiConfigScreen({ onBack }) {
             </View>
             <View style={styles.sumRow}>
               <Text style={styles.sumLabel}>Internet check</Text>
-              <StatusPill text="Verified" tone="green" />
+              <StatusPill text={httpsVerified ? 'Verified' : 'Unavailable'} tone={httpsVerified ? 'green' : 'yellow'} />
             </View>
           </Card>
           <View style={styles.infoBox}>
             <Icon name="bluetooth" size={20} color="#0B4F73" />
-            <Text style={styles.infoText}>Bluetooth is no longer needed. You can change the network again anytime from Settings.</Text>
+            <Text style={styles.infoText}>Bluetooth remains available for offline monitoring, or you can change the network again anytime from Settings.</Text>
           </View>
           <Button title="Done" onPress={onBack} height={52} />
         </>
@@ -306,6 +346,7 @@ export default function WifiConfigScreen({ onBack }) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.surface },
+  accessDenied: { justifyContent: 'center', paddingHorizontal: 20, gap: 16 },
   content: { paddingHorizontal: 16, paddingBottom: 40, gap: 14 },
   back: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
   title: { fontSize: 26, fontWeight: '700', color: colors.textStrong, letterSpacing: -0.4 },

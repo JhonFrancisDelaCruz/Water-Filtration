@@ -7,6 +7,9 @@ import { colors, getColors, shadow, useTheme } from '../constants/theme';
 import {
   getReadingAverages, getReadingsPage, getRepresentativeReadings, isBackendConfigured,
 } from '../services/supabase';
+import {
+  queryOfflineReadingAverages, queryOfflineReadingsPage, queryOfflineRepresentativeReadings,
+} from '../services/offlineStorage';
 import { useAquasense } from '../services/useAquasense';
 
 const FILTERS = [
@@ -67,7 +70,7 @@ function statusTone(status) {
   return 'blue';
 }
 
-function ReadingRow({ reading, palette }) {
+function ReadingRow({ reading, palette, showSyncState = false }) {
   return (
     <View style={[styles.readingRow, { borderTopColor: palette.divider }]}>
       <View style={styles.readingDetails}>
@@ -82,7 +85,12 @@ function ReadingRow({ reading, palette }) {
             second: '2-digit',
           })}
         </Text>
-        <Badge text={reading.water_status || 'Unknown'} tone={statusTone(reading.water_status)} />
+        <View style={styles.badgeGroup}>
+          <Badge text={reading.water_status || 'Unknown'} tone={statusTone(reading.water_status)} />
+          {showSyncState ? (
+            <Badge text={reading.synced ? 'Synced' : 'Pending sync'} tone={reading.synced ? 'green' : 'yellow'} />
+          ) : null}
+        </View>
       </View>
       <Text style={[styles.readingValue, { color: palette.primary }]}>
         {formatAdc(reading.turbidity_value)}
@@ -94,7 +102,21 @@ function ReadingRow({ reading, palette }) {
 export default function HistoryScreen() {
   const { dark } = useTheme();
   const palette = getColors(dark);
-  const { readings: liveReadings } = useAquasense();
+  const {
+    readings: cloudLiveReadings,
+    bleReadings,
+    offlineReadings,
+    connectionMode,
+    unsyncedCount,
+    syncStatus,
+    syncError,
+    syncOfflineData,
+    isAdmin,
+  } = useAquasense();
+  const [manualSource, setManualSource] = useState(null);
+  const autoSource = connectionMode === 'wifi_online' && isBackendConfigured ? 'cloud' : 'offline';
+  const source = manualSource ?? autoSource;
+  const liveReadings = source === 'offline' ? bleReadings : cloudLiveReadings;
   const [nowMs, setNowMs] = useState(0);
   const [filter, setFilter] = useState('today');
   const [queryRange, setQueryRange] = useState(null);
@@ -146,9 +168,13 @@ export default function HistoryScreen() {
 
       setLoading(true);
       setError('');
+      const fetchPage = source === 'offline' ? queryOfflineReadingsPage : getReadingsPage;
+      const fetchRepresentative = source === 'offline' ? queryOfflineRepresentativeReadings : getRepresentativeReadings;
+      const fetchAverages = source === 'offline' ? queryOfflineReadingAverages : getReadingAverages;
+
       try {
         if (viewAll) {
-          const result = await getReadingsPage({
+          const result = await fetchPage({
             ...queryRange,
             page,
             pageSize: PAGE_SIZE,
@@ -159,13 +185,13 @@ export default function HistoryScreen() {
           }
         } else {
           const graphRequest = filter === 'custom'
-            ? getRepresentativeReadings({ ...queryRange, maxPoints: 30 })
-            : getReadingAverages({
+            ? fetchRepresentative({ ...queryRange, maxPoints: 30 })
+            : fetchAverages({
               ...queryRange,
               interval: filter === 'today' ? 'hour' : 'day',
             });
           const [latestResult, averages] = await Promise.all([
-            getReadingsPage({ ...queryRange, page: 0, pageSize: 5 }),
+            fetchPage({ ...queryRange, page: 0, pageSize: 5 }),
             graphRequest,
           ]);
           if (active) {
@@ -193,7 +219,7 @@ export default function HistoryScreen() {
       active = false;
       clearTimeout(timer);
     };
-  }, [queryRange, viewAll, page, filter]);
+  }, [queryRange, viewAll, page, filter, source, offlineReadings.length]);
 
   const trendData = useMemo(() => {
     if (!queryRange) return [];
@@ -417,7 +443,11 @@ export default function HistoryScreen() {
             {viewAll ? 'All Readings' : 'Reading History'}
           </Text>
           <Text style={[styles.subtitle, { color: palette.mutedText }]}>
-            {viewAll ? 'Historical sensor measurements' : 'Turbidity trends and latest readings'}
+            {source === 'offline'
+              ? 'Local Bluetooth offline readings stored on this phone'
+              : viewAll
+                ? 'Historical sensor measurements'
+                : 'Turbidity trends and latest readings'}
           </Text>
         </View>
         {viewAll && (
@@ -426,6 +456,60 @@ export default function HistoryScreen() {
           </Pressable>
         )}
       </View>
+
+      <View style={styles.filterSection}>
+        <Text style={[styles.filterLabel, { color: palette.mutedText }]}>DATA SOURCE</Text>
+        <View style={styles.filterRow}>
+          {[
+            { key: 'cloud', label: 'Cloud (Supabase)' },
+            { key: 'offline', label: `Offline Local (${offlineReadings.length})` },
+          ].map((option) => {
+            const selected = source === option.key;
+            return (
+              <Pressable
+                key={option.key}
+                onPress={() => {
+                  setPage(0);
+                  setManualSource(option.key);
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                style={[
+                  styles.filterButton,
+                  { backgroundColor: selected ? palette.primary : palette.card },
+                ]}
+              >
+                <Text style={[styles.filterText, { color: selected ? '#FFFFFF' : palette.text }]}>
+                  {option.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {isAdmin && unsyncedCount > 0 ? (
+        <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
+          <View style={styles.sectionHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.cardTitle, { color: palette.textStrong }]}>
+                {syncStatus === 'syncing' ? 'Synchronizing Data…' : `${unsyncedCount} unsynced offline record${unsyncedCount === 1 ? '' : 's'}`}
+              </Text>
+              <Text style={[styles.cardSub, { color: palette.mutedText, marginBottom: 0 }]}>
+                {syncError || 'Offline readings remain separate from cloud records until synced.'}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => { void syncOfflineData(); }}
+              disabled={syncStatus === 'syncing'}
+              accessibilityRole="button"
+              style={[styles.applyButton, { marginTop: 0, backgroundColor: palette.primary }, syncStatus === 'syncing' && styles.disabledButton]}
+            >
+              <Text style={styles.applyText}>{syncStatus === 'syncing' ? 'Syncing…' : 'Sync Now'}</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
 
       <View style={styles.filterSection}>
         <Text style={[styles.filterLabel, { color: palette.mutedText }]}>TIME RANGE</Text>
@@ -499,7 +583,7 @@ export default function HistoryScreen() {
               <Text style={[styles.message, { color: palette.mutedText }]}>Loading readings...</Text>
             ) : error ? (
               <Text style={[styles.message, { color: palette.danger }]}>{error}</Text>
-            ) : !isBackendConfigured ? (
+            ) : (source === 'cloud' && !isBackendConfigured) ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Configure Supabase to load history.</Text>
             ) : !queryRange ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Apply a custom date range to view this trend.</Text>
@@ -521,12 +605,12 @@ export default function HistoryScreen() {
               <Text style={[styles.message, { color: palette.mutedText }]}>Loading latest readings...</Text>
             ) : error ? (
               <Text style={[styles.message, { color: palette.danger }]}>{error}</Text>
-            ) : !isBackendConfigured ? (
+            ) : (source === 'cloud' && !isBackendConfigured) ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Configure Supabase to load readings.</Text>
             ) : !queryRange ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Apply a custom date range to view readings.</Text>
             ) : visibleRecords.length ? (
-              visibleRecords.map((reading) => <ReadingRow key={reading.id} reading={reading} palette={palette} />)
+              visibleRecords.map((reading) => <ReadingRow key={reading.id} reading={reading} palette={palette} showSyncState={source === 'offline'} />)
             ) : (
               <Text style={[styles.message, { color: palette.mutedText }]}>No readings in this time range.</Text>
             )}
@@ -544,12 +628,12 @@ export default function HistoryScreen() {
             <Text style={[styles.message, { color: palette.mutedText }]}>Loading readings...</Text>
           ) : error ? (
             <Text style={[styles.message, { color: palette.danger }]}>{error}</Text>
-          ) : !isBackendConfigured ? (
+          ) : (source === 'cloud' && !isBackendConfigured) ? (
             <Text style={[styles.message, { color: palette.mutedText }]}>Configure Supabase to load readings.</Text>
           ) : !queryRange ? (
             <Text style={[styles.message, { color: palette.mutedText }]}>Apply a custom date range to view readings.</Text>
           ) : visibleRecords.length ? (
-            visibleRecords.map((reading) => <ReadingRow key={reading.id} reading={reading} palette={palette} />)
+            visibleRecords.map((reading) => <ReadingRow key={reading.id} reading={reading} palette={palette} showSyncState={source === 'offline'} />)
           ) : (
             <Text style={[styles.message, { color: palette.mutedText }]}>No readings in this time range.</Text>
           )}
@@ -612,6 +696,7 @@ const styles = StyleSheet.create({
   viewAllText: { fontSize: 12, fontWeight: '700' },
   readingRow: { minHeight: 58, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10, marginTop: 10, flexDirection: 'row', alignItems: 'center', gap: 12 },
   readingDetails: { flex: 1, gap: 7, alignItems: 'flex-start' },
+  badgeGroup: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   readingDate: { fontSize: 11 },
   readingValue: { fontSize: 13, fontWeight: '700' },
   dateFields: { flexDirection: 'row', gap: 8, marginTop: 12 },

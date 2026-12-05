@@ -8,8 +8,6 @@ const supabase = createClient(
 );
 
 const expectedHookSecret = Deno.env.get("EMQX_WEBHOOK_SECRET") || "";
-const expectedDeviceUser = Deno.env.get("EMQX_DEVICE_USERNAME") || "";
-const allowedDeviceId = "4427891b-7a76-4512-b797-d158d8c4e619";
 const allowedTopic = "aquasense/turbidity";
 
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -38,7 +36,6 @@ Deno.serve(async (request) => {
 
   if (
     !expectedHookSecret ||
-    !expectedDeviceUser ||
     !equalSecret(
       request.headers.get("x-emqx-webhook-secret") || "",
       expectedHookSecret,
@@ -62,13 +59,16 @@ Deno.serve(async (request) => {
     const value = Number(
       body.raw_adc ?? body.turbidity_value ?? body.turbidity,
     );
+    const mqttUsername = envelope?.username;
+    const bodyDeviceId = body.device_id;
     const readingId = body.reading_id;
     const timestamp = body.timestamp ?? body.recorded_at;
 
     if (
       envelope?.topic !== allowedTopic ||
-      envelope?.username !== expectedDeviceUser ||
-      body.device_id !== allowedDeviceId ||
+      typeof mqttUsername !== "string" ||
+      !mqttUsername.length ||
+      !UUID_V4_RE.test(bodyDeviceId || "") ||
       !UUID_V4_RE.test(readingId || "") ||
       !Number.isInteger(value) ||
       value < 0 ||
@@ -81,6 +81,18 @@ Deno.serve(async (request) => {
       return respond({ error: "Invalid MQTT sensor event" }, 400);
     }
 
+    const { data: binding, error: bindingError } = await supabase
+      .from("aquasense_mqtt_device_bindings")
+      .select("device_id")
+      .eq("mqtt_username", mqttUsername)
+      .eq("enabled", true)
+      .maybeSingle();
+    if (bindingError) throw bindingError;
+    if (!binding || binding.device_id.toLowerCase() !== bodyDeviceId.toLowerCase()) {
+      return respond({ error: "MQTT publisher is not bound to this device" }, 401);
+    }
+    const deviceId = binding.device_id;
+
     // Preserve the existing production reading_id requirement.
     // Both identifiers use the same UUID for this sensor event.
     const { data: inserted, error: insertError } = await supabase
@@ -90,7 +102,7 @@ Deno.serve(async (request) => {
           reading_id: readingId,
           device_reading_id: readingId,
           data_source: "physical_sensor",
-          device_id: allowedDeviceId,
+          device_id: deviceId,
           turbidity_value: value,
           water_status: status,
           created_at: timestamp,
@@ -111,7 +123,7 @@ Deno.serve(async (request) => {
         is_online: true,
         last_seen: new Date().toISOString(),
       })
-      .eq("id", allowedDeviceId);
+      .eq("id", deviceId);
 
     if (onlineError) throw onlineError;
 
@@ -120,7 +132,7 @@ Deno.serve(async (request) => {
       const { data: previous, error: previousError } = await supabase
         .from("sensor_readings")
         .select("water_status")
-        .eq("device_id", allowedDeviceId)
+        .eq("device_id", deviceId)
         .eq("data_source", "physical_sensor")
         .lt("created_at", timestamp)
         .order("created_at", { ascending: false })
@@ -136,7 +148,7 @@ Deno.serve(async (request) => {
             {
               device_reading_id: readingId,
               data_source: "physical_sensor",
-              device_id: allowedDeviceId,
+              device_id: deviceId,
               message: status === "Poor"
                 ? "Turbidity reached the poor water quality range. Check the water and filter."
                 : "Turbidity reached the warning range. Monitor the filter and water quality.",

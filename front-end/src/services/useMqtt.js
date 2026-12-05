@@ -10,22 +10,58 @@ const wsUrl = process.env.EXPO_PUBLIC_EMQX_WS_URL || 'wss://xcc10f2a.ala.asia-so
 const username = process.env.EXPO_PUBLIC_EMQX_USERNAME;
 const password = process.env.EXPO_PUBLIC_EMQX_PASSWORD;
 const configured = Boolean(username && password && aquasenseDeviceId);
+let localReadingSequence = 0;
+
+function optionalNumber(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+function normalizeMode(value) {
+  const mode = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (mode === 'analog' || mode === 'a') return 'analog';
+  if (mode === 'digital' || mode === 'd') return 'digital';
+  return null;
+}
 
 function normalizeMessage(topic, bytes) {
   if (topic !== TOPIC) return null;
   let body;
   try { body = JSON.parse(bytes.toString()); } catch { return null; }
-  const raw = Number(body?.raw_adc ?? body?.turbidity_value ?? body?.turbidity);
-  const timestamp = body?.timestamp || body?.recorded_at;
-  const createdAt = Date.parse(timestamp);
-  const readingId = body?.reading_id;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+
+  const mode = normalizeMode(body.mode);
+  const raw = optionalNumber(body.raw_adc ?? body.turbidity_value ?? body.turbidity);
+  const ntu = optionalNumber(body.ntu);
+  const voltage = optionalNumber(body.voltage);
+  const rawDigitalState = body.digitalState ?? body.digital_state;
+  const digitalState = rawDigitalState === null || rawDigitalState === undefined
+    ? null
+    : Number(rawDigitalState);
+  const timestamp = body.timestamp || body.recorded_at;
+  const createdAt = timestamp ? Date.parse(timestamp) : Date.now();
+  const deviceId = body.device_id || aquasenseDeviceId;
+  const readingId = body.reading_id;
   const validId = typeof readingId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(readingId);
-  if (!aquasenseDeviceId || body?.device_id !== aquasenseDeviceId || !validId ||
-      !Number.isInteger(raw) || raw < 0 || raw > 4095 || !Number.isFinite(createdAt)) return null;
+  if (!aquasenseDeviceId || deviceId !== aquasenseDeviceId ||
+      (readingId && !validId) || !Number.isFinite(createdAt)) return null;
+
+  if (raw !== null && (!Number.isInteger(raw) || raw < 0 || raw > 4095)) return null;
+  if (ntu !== null && (!Number.isFinite(ntu) || ntu < 0)) return null;
+  if (voltage !== null && (!Number.isFinite(voltage) || voltage < 0 || voltage > 5)) return null;
+  if (digitalState !== null && digitalState !== 0 && digitalState !== 1) return null;
+  if (!mode && (raw === null || !Number.isInteger(raw))) return null;
+
+  const effectiveReadingId = readingId || `local-${Date.now()}-${++localReadingSequence}`;
   return {
-    id: `mqtt:${readingId}`,
-    device_reading_id: readingId,
-    device_id: body.device_id,
+    id: `mqtt:${effectiveReadingId}`,
+    device_reading_id: effectiveReadingId,
+    device_id: deviceId,
+    mode,
+    ntu: mode === 'digital' ? null : ntu,
+    voltage: mode === 'digital' ? null : voltage,
+    digital_state: mode === 'digital' ? digitalState : null,
     turbidity_value: raw,
     water_status: typeof body.water_status === 'string' ? body.water_status : 'Uncalibrated',
     created_at: new Date(createdAt).toISOString(),

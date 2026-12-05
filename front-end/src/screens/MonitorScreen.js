@@ -4,14 +4,20 @@ import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import Icon from '../components/Icon';
 import Header from '../components/Header';
 import Badge from '../components/Badge';
+import ConnectionBanner from '../components/ConnectionBanner';
+import SensorModePanel from '../components/SensorModePanel';
 import TurbidityChart from '../components/TurbidityChart';
 import FiltrationCycleSection from '../components/FiltrationCycleSection';
 import { colors, getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
-import { formatReading, getDeviceActivity, isBackendConfigured } from '../services/supabase';
+import { useMqtt } from '../services/useMqtt';
+import { formatReading, isBackendConfigured } from '../services/supabase';
+import { useAuth } from '../services/auth';
 
-function sensorState(latest, isFresh) {
+function sensorState(latest, isFresh, isBleMode, bleSensorValid, bleSensorFault) {
+  if (isBleMode && !bleSensorValid && bleSensorFault) return bleSensorFault;
   if (!latest) return 'Waiting for sensor data';
+  if (isBleMode && !isFresh) return 'Notifications stale';
   return isFresh ? 'Connected' : 'Device Offline';
 }
 
@@ -24,24 +30,47 @@ function displayWaterStatus(status) {
       return 'Moderate';
     case 'poor':
       return 'Poor';
-    default:
+    case 'uncalibrated':
       return 'Uncalibrated';
+    default:
+      return null;
   }
 }
 
 export default function MonitorScreen() {
   const { dark } = useTheme();
+  const { isAdmin } = useAuth();
   const palette = getColors(dark);
-  const { readings, loading, error, lastSyncedAt, backendStatus } = useAquasense();
+  const {
+    activeReadings: readings,
+    activeLatest: latest,
+    activeActivity: activity,
+    connectionMode,
+    bleStatus,
+    bleError,
+    deviceLinkState,
+    bleSensorValid,
+    bleSensorFault,
+    unsyncedCount,
+    syncStatus,
+    loading,
+    error,
+    lastSyncedAt,
+    backendStatus,
+  } = useAquasense();
+  const { latest: mqttLatest, readings: mqttReadings } = useMqtt();
   const [nowMs, setNowMs] = useState(0);
-  const latest = readings[0] || null;
-  const activity = getDeviceActivity(null, latest, nowMs);
-  const sensor = sensorState(latest, activity.isOnline);
+  const isBleMode = connectionMode === 'bluetooth_offline';
+  const reportedMode = mqttLatest?.mode === 'analog' || mqttLatest?.mode === 'digital'
+    ? mqttLatest.mode
+    : null;
+  const activeMode = isBleMode ? 'analog' : reportedMode;
+  const sensor = sensorState(latest, activity.isOnline, isBleMode, bleSensorValid, bleSensorFault);
 
   useEffect(() => {
     const updateTime = () => setNowMs(Date.now());
     const initial = setTimeout(updateTime, 0);
-    const timer = setInterval(updateTime, 15000);
+    const timer = setInterval(updateTime, 5000);
     return () => {
       clearTimeout(initial);
       clearInterval(timer);
@@ -58,13 +87,14 @@ export default function MonitorScreen() {
         const value = Number(reading.turbidity_value);
         return Number.isFinite(timestamp)
           && timestamp >= cutoff
-          && timestamp <= nowMs
+          && timestamp <= nowMs + 60000
           && Number.isFinite(value)
           && value >= 0
           && value <= 4095;
       })
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
       .map((reading) => ({
+        id: reading.id,
         label: new Date(reading.created_at).toLocaleTimeString([], {
           hour: '2-digit',
           minute: '2-digit',
@@ -72,10 +102,14 @@ export default function MonitorScreen() {
         }),
         timestamp: reading.created_at,
         value: Number(reading.turbidity_value),
+        water_status: reading.water_status,
       }));
   }, [nowMs, readings]);
 
-  const waterStatus = displayWaterStatus(latest?.water_status);
+  const waterStatus = latest ? displayWaterStatus(latest.water_status) : null;
+  const statusLabel = waterStatus || (loading && !latest ? 'Loading...' : latest ? 'Status unavailable' : 'No reading');
+  const rawAdc = Number(latest?.turbidity_value);
+  const hasRawAdc = Number.isInteger(rawAdc) && rawAdc >= 0 && rawAdc <= 4095;
   const waterStatusColors = waterStatus === 'Good'
     ? {
       background: dark ? '#214C38' : '#D3F0DF',
@@ -99,7 +133,8 @@ export default function MonitorScreen() {
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
-      <Header subtitle="Real-time turbidity sensor monitoring" />
+      <Header subtitle="Real-time turbidity sensor monitoring" accessMode={isAdmin ? 'Admin' : 'Viewer'} />
+      <ConnectionBanner />
 
       <View style={[styles.mainCard, shadow, { backgroundColor: palette.mintCard }]}>
         <View style={styles.statusHeader}>
@@ -109,25 +144,35 @@ export default function MonitorScreen() {
           </Text>
           <View style={[styles.statusBadge, { backgroundColor: waterStatusColors.background }]}>
             <Text style={[styles.statusBadgeText, { color: waterStatusColors.text }]}>
-              {waterStatus}
+              {statusLabel}
             </Text>
           </View>
         </View>
 
         <Text style={[styles.statusReadingLabel, { color: palette.mutedText }]}>
-          Latest turbidity reading - raw ADC
+          {isBleMode
+            ? (activity.isOnline ? 'Live BLE turbidity reading - raw ADC' : 'Stale BLE turbidity reading - raw ADC')
+            : 'Latest turbidity reading - raw ADC'}
         </Text>
         <Text style={[styles.mainValue, { color: palette.value }]}>
-          {latest ? formatReading(latest.turbidity_value) : '-- ADC'}
+          {hasRawAdc ? formatReading(rawAdc) : '-- ADC'}
         </Text>
 
         <Text style={[styles.timestamp, { color: palette.mutedText }]}>
           {latest
             ? `Last sensor reading: ${new Date(latest.created_at).toLocaleString()}`
-            : 'No sensor reading received yet'}
+            : isBleMode
+              ? 'Waiting for BLE sensor notification...'
+              : loading
+                ? 'Loading latest sensor reading...'
+                : 'No sensor reading received yet'}
         </Text>
       </View>
 
+      {reportedMode && !isBleMode ? (
+        <SensorModePanel mode={reportedMode} latest={mqttLatest} readings={mqttReadings} />
+      ) : (
+        <>
       <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
         <View style={styles.titleRow}>
           <View style={{ flex: 1 }}>
@@ -136,16 +181,18 @@ export default function MonitorScreen() {
             </Text>
 
             <Text style={[styles.cardSub, { color: palette.mutedText }]}>
-              {error ||
-                (isBackendConfigured
-                  ? `Last five minutes - ${chartData.length} sensor readings`
-                  : 'Configure the Supabase device ID to identify the sensor.')}
+              {isBleMode
+                ? `Bluetooth Offline Mode - ${chartData.length} BLE readings (last 5 min)`
+                : error ||
+                  (isBackendConfigured
+                    ? `Last five minutes - ${chartData.length} sensor readings`
+                    : 'Configure the Supabase device ID to identify the sensor.')}
             </Text>
           </View>
 
           <Badge
             text={sensor}
-            tone={activity.isOnline ? 'green' : latest ? 'red' : 'blue'}
+            tone={activity.isOnline ? 'green' : (isBleMode && bleSensorFault) ? 'yellow' : latest ? 'red' : 'blue'}
             style={styles.liveBadge}
           />
         </View>
@@ -155,17 +202,21 @@ export default function MonitorScreen() {
             <TurbidityChart data={chartData} />
           ) : (
             <Text style={[styles.cardSub, styles.empty, { color: palette.mutedText }]}>
-              {loading
-                ? 'Loading recent sensor readings...'
-                : error
-                  ? 'Could not load recent readings.'
-                  : !isBackendConfigured
-                    ? 'Configure Supabase to view live sensor readings.'
-                    : 'No sensor readings in the last five minutes.'}
+              {isBleMode
+                ? 'Listening for Bluetooth turbidity notifications...'
+                : loading
+                  ? 'Loading recent sensor readings...'
+                  : error
+                    ? 'Could not load recent readings.'
+                    : !isBackendConfigured
+                      ? 'Configure Supabase to view live sensor readings.'
+                      : 'No sensor readings in the last five minutes.'}
             </Text>
           )}
         </View>
       </View>
+        </>
+      )}
 
       <View style={{ marginTop: 12 }}>
         <FiltrationCycleSection />
@@ -178,10 +229,93 @@ export default function MonitorScreen() {
 
         <View style={styles.infoRow}>
           <Text style={[styles.infoLabel, { color: palette.text }]}>
+            Active mode
+          </Text>
+          <Text style={[styles.infoValue, { color: connectionMode === 'disconnected' ? palette.danger : palette.accent }]}>
+            {connectionMode === 'bluetooth_offline'
+              ? 'Bluetooth Offline'
+              : connectionMode === 'wifi_online'
+                ? 'Wi-Fi Online'
+                : 'Disconnected'}
+          </Text>
+        </View>
+
+        <View style={styles.infoRow}>
+          <Text style={[styles.infoLabel, { color: palette.text }]}>
             Sensor data
           </Text>
           <Text style={[styles.infoValue, { color: activity.isOnline ? palette.success : palette.danger }]}>
             {sensor}
+          </Text>
+        </View>
+
+        <View style={styles.infoRow}>
+          <Text style={[styles.infoLabel, { color: palette.text }]}>
+            Sensor output mode
+          </Text>
+          <Text style={[styles.infoValue, { color: palette.mutedText }]}>
+            {activeMode === 'analog'
+              ? 'Analog (raw ADC)'
+              : activeMode === 'digital'
+                ? 'Digital (Threshold)'
+                : 'Unknown - sensor mode not reported'}
+          </Text>
+        </View>
+
+        <View style={styles.infoRow}>
+          <Text style={[styles.infoLabel, { color: palette.text }]}>
+            Bluetooth connection
+          </Text>
+          <Text style={[styles.infoValue, { color: palette.text }]}>
+            {bleStatus}
+          </Text>
+        </View>
+
+        {isBleMode ? (
+          <View style={styles.infoRow}>
+            <Text style={[styles.infoLabel, { color: palette.text }]}>
+              Sensor validity
+            </Text>
+            <Text style={[styles.infoValue, { color: bleSensorValid ? palette.success : palette.danger }]}>
+              {bleSensorValid ? 'Valid' : (bleSensorFault || 'Invalid')}
+            </Text>
+          </View>
+        ) : null}
+
+        {bleError && bleStatus !== 'connected' ? (
+          <View style={styles.infoRow}>
+            <Text style={[styles.infoLabel, { color: palette.text }]}>
+              Bluetooth error
+            </Text>
+            <Text style={[styles.infoValue, { color: palette.danger }]}>
+              {bleError}
+            </Text>
+          </View>
+        ) : null}
+
+        <View style={styles.infoRow}>
+          <Text style={[styles.infoLabel, { color: palette.text }]}>
+            ESP32 Wi-Fi
+          </Text>
+          <Text style={[styles.infoValue, {
+            color: !deviceLinkState
+              ? palette.mutedText
+              : deviceLinkState.wifi ? palette.success : palette.danger,
+          }]}>
+            {!deviceLinkState ? 'Unknown' : deviceLinkState.wifi ? 'Connected' : 'Disconnected'}
+          </Text>
+        </View>
+
+        <View style={styles.infoRow}>
+          <Text style={[styles.infoLabel, { color: palette.text }]}>
+            ESP32 MQTT
+          </Text>
+          <Text style={[styles.infoValue, {
+            color: !deviceLinkState
+              ? palette.mutedText
+              : deviceLinkState.mqtt ? palette.success : palette.danger,
+          }]}>
+            {!deviceLinkState ? 'Unknown' : deviceLinkState.mqtt ? 'Connected' : 'Disconnected'}
           </Text>
         </View>
 
@@ -207,6 +341,19 @@ export default function MonitorScreen() {
 
         <View style={styles.infoRow}>
           <Text style={[styles.infoLabel, { color: palette.text }]}>
+            Offline sync queue
+          </Text>
+          <Text style={[styles.infoValue, { color: palette.text }]}>
+            {syncStatus === 'syncing'
+              ? 'Synchronizing Data...'
+              : unsyncedCount > 0
+                ? `${unsyncedCount} pending`
+                : 'All synced'}
+          </Text>
+        </View>
+
+        <View style={styles.infoRow}>
+          <Text style={[styles.infoLabel, { color: palette.text }]}>
             App sync
           </Text>
           <Text style={[styles.infoValue, { color: palette.text }]}>
@@ -218,7 +365,9 @@ export default function MonitorScreen() {
       </View>
 
       <Text style={[styles.disclaimer, { color: palette.mutedText }]}>
-        Readings are raw ADC values, not NTU. Turbidity alone does not determine whether water is safe to drink.
+        {reportedMode || waterStatus
+          ? 'Turbidity thresholds are indicators only; the sensor requires calibration and does not by itself establish drinking-water safety.'
+          : 'Readings are raw ADC values, not NTU. Turbidity alone does not determine whether water is safe to drink.'}
       </Text>
     </ScrollView>
   );

@@ -1,18 +1,45 @@
 
 import 'react-native-url-polyfill/auto';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, processLock } from '@supabase/supabase-js';
+import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
 const deviceId = process.env.EXPO_PUBLIC_AQUASENSE_DEVICE_ID;
 
+export const isSupabaseConfigured = Boolean(url && anonKey);
 export const isBackendConfigured = Boolean(url && anonKey && deviceId);
 export const aquasenseDeviceId = deviceId || '';
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
 
-export const supabase = isBackendConfigured
+const webSessionStorage = {
+  getItem: async (key) => globalThis.sessionStorage?.getItem(key) ?? null,
+  setItem: async (key, value) => {
+    if (!globalThis.sessionStorage) throw new Error('Browser session storage is unavailable.');
+    globalThis.sessionStorage.setItem(key, value);
+  },
+  removeItem: async (key) => globalThis.sessionStorage?.removeItem(key),
+};
+
+const authStorage = Platform.OS === 'web'
+  ? webSessionStorage
+  : {
+      getItem: (key) => SecureStore.getItemAsync(key),
+      setItem: (key, value) => SecureStore.setItemAsync(key, value),
+      removeItem: (key) => SecureStore.deleteItemAsync(key),
+    };
+
+export const supabase = isSupabaseConfigured
   ? createClient(url, anonKey, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      auth: {
+        storage: authStorage,
+        autoRefreshToken: true,
+        persistSession: true,
+        detectSessionInUrl: false,
+        flowType: 'pkce',
+        lock: processLock,
+      },
     })
   : null;
 
@@ -236,9 +263,9 @@ export async function getAlerts() {
   if (!supabase) throw new Error('Set the Expo public Supabase URL, anon key, and device ID.');
 
   const { data, error } = await supabase.from('alerts')
-    .select('id, device_id, message, severity, is_read, created_at')
+    .select('id, device_id, device_reading_id, message, severity, is_read, created_at, event_type, event_key, data_source')
     .eq('device_id', deviceId)
-    .eq('data_source', 'physical_sensor')
+    .in('data_source', ['physical_sensor', 'app_event'])
     .order('created_at', { ascending: false })
     .limit(100);
 
@@ -246,31 +273,107 @@ export async function getAlerts() {
   return data || [];
 }
 
-export async function markAlertRead(alertId) {
-  if (!supabase) throw new Error('Supabase is not configured.');
+export async function createAlertEvent({ eventType, eventKey, message, severity, createdAt }) {
+  const result = await syncOfflineBatch({
+    alerts: [{
+      event_type: eventType,
+      event_key: eventKey,
+      message,
+      severity,
+      created_at: createdAt,
+    }],
+  });
+  if (!result.alerts[0]?.synced) throw new Error('The server did not confirm the alert event.');
+}
 
-  const { error } = await supabase.from('alerts')
-    .update({ is_read: true })
-    .eq('id', alertId)
-    .eq('device_id', deviceId)
-    .eq('data_source', 'physical_sensor');
+async function invokeOwnerOperation(body) {
+  if (!supabase || !aquasenseDeviceId) throw new Error('Supabase is not configured for owner operations.');
+  const { data, error } = await supabase.functions.invoke('sync-offline-data', {
+    body: { device_id: aquasenseDeviceId, ...body },
+  });
+  if (error) {
+    let serverMessage = '';
+    if (error.context && typeof error.context.clone === 'function') {
+      try {
+        const responseBody = await error.context.clone().json();
+        serverMessage = responseBody?.error || '';
+      } catch {
+        serverMessage = '';
+      }
+    }
+    throw new Error(serverMessage || error.message || 'Owner operation failed.');
+  }
+  if (!data || data.success !== true) throw new Error('The server did not confirm the owner operation.');
+  return data;
+}
 
-  if (error) throw error;
+export async function manageCloudAlert(action, alertId = null) {
+  await invokeOwnerOperation({
+    operation: 'manage_alert',
+    action,
+    alert_id: alertId,
+  });
+}
+
+export async function syncOfflineBatch({ readings = [], cycles = [], alerts = [] } = {}) {
+  const data = await invokeOwnerOperation({
+    operation: 'sync',
+    readings,
+    cycles,
+    alerts,
+  });
+  const results = data.results;
+  if (!results
+      || !Array.isArray(results.readings)
+      || !Array.isArray(results.cycles)
+      || !Array.isArray(results.alerts)
+      || results.readings.length !== readings.length
+      || results.cycles.length !== cycles.length
+      || results.alerts.length !== alerts.length) {
+    throw new Error('The sync response did not contain one result per submitted record.');
+  }
+  return results;
 }
 
 export function formatReading(value) {
   return `${Number(value).toLocaleString(undefined, { maximumFractionDigits: 1 })} ADC`;
 }
 
-export function getDeviceActivity(_device, latestReading, nowMs = Date.now()) {
-  // Sensor freshness follows the measurement timestamp, not the app's cloud connection.
-  const timestamp = latestReading?.created_at;
-  const lastSeenMs = timestamp ? Date.parse(timestamp) : NaN;
+export function getDeviceActivity(device, latestReading, nowMs = Date.now()) {
+  const deviceSeenMs = device?.last_seen ? Date.parse(device.last_seen) : NaN;
+  const readingSeenMs = latestReading?.created_at ? Date.parse(latestReading.created_at) : NaN;
+  const lastSeenMs = Number.isFinite(deviceSeenMs) && Number.isFinite(readingSeenMs)
+    ? Math.max(deviceSeenMs, readingSeenMs)
+    : Number.isFinite(deviceSeenMs)
+      ? deviceSeenMs
+      : readingSeenMs;
   const valid = Number.isFinite(lastSeenMs);
-  const ageMs = Number.isFinite(nowMs) ? nowMs - lastSeenMs : Infinity;
+  const deviceOnline = Boolean(device?.is_online) || (Number.isFinite(deviceSeenMs) && nowMs - deviceSeenMs < 180000);
+  const readingFresh = Number.isFinite(readingSeenMs) && nowMs - readingSeenMs >= -300000 && nowMs - readingSeenMs < 120000;
 
   return {
     lastSeen: valid ? new Date(lastSeenMs) : null,
-    isOnline: valid && ageMs >= 0 && ageMs < 90000,
+    isOnline: deviceOnline || readingFresh,
   };
+}
+
+export async function checkInternetReachable(timeoutMs = 4000) {
+  if (!url || !anonKey) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${url}/rest/v1/devices?select=id&limit=1`, {
+      method: 'GET',
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${anonKey}`,
+      },
+      signal: controller.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
