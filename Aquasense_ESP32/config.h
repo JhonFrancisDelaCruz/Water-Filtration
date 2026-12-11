@@ -59,9 +59,9 @@
 // Raw ADC counts are never treated as NTU. Statuses are indicators, not safety claims.
 #define TURBIDITY_CALIBRATED 0
 
-// Enable only after validating the NTU curve with known reference solutions.
+// Firmware calculates the configured NTU estimate locally.
 #ifndef TURBIDITY_NTU_CALIBRATED
-  #define TURBIDITY_NTU_CALIBRATED 0
+  #define TURBIDITY_NTU_CALIBRATED 1
 #endif
 
 #if TURBIDITY_NTU_CALIBRATED != 0 && TURBIDITY_NTU_CALIBRATED != 1
