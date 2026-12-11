@@ -189,7 +189,7 @@ function ApplicationShell() {
       return;
     }
 
-    if (device.assignmentStatus !== 'confirmed' || device.activeDevice || device.loading) {
+    if (device.activeDevice || device.loading) {
       return;
     }
     setContinueToDeviceRegistration(true);
