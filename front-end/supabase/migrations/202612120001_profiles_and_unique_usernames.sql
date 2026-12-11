@@ -1,30 +1,28 @@
 begin;
 
+-- This project uses profiles.id = auth.users.id. Do not recreate the
+-- obsolete user_id/username schema on databases that already have profiles.
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   full_name text,
-  username text,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  constraint aquasense_profile_full_name_check
-    check (full_name is null or length(btrim(full_name)) between 1 and 80),
-  constraint aquasense_profile_username_check
-    check (username is null or username ~ '^[a-z0-9][a-z0-9_]{2,29}$')
+  updated_at timestamptz not null default now()
 );
 
-create unique index if not exists aquasense_profiles_username_unique
-  on public.profiles (lower(username))
-  where username is not null;
+alter table public.profiles
+  add column if not exists id uuid,
+  add column if not exists full_name text,
+  add column if not exists created_at timestamptz not null default now(),
+  add column if not exists updated_at timestamptz not null default now();
 
-insert into public.profiles (id, full_name, username)
+insert into public.profiles (id, full_name)
 select
   u.id,
   nullif(left(btrim(coalesce(
     u.raw_user_meta_data ->> 'full_name',
     u.raw_user_meta_data ->> 'display_name',
     ''
-  )), 80), ''),
-  null
+  )), 80), '')
 from auth.users u
 on conflict (id) do nothing;
 
@@ -36,27 +34,20 @@ set search_path = pg_catalog, public
 as $$
 declare
   profile_full_name text;
-  profile_username text;
 begin
   profile_full_name := nullif(btrim(coalesce(
     new.raw_user_meta_data ->> 'full_name',
     new.raw_user_meta_data ->> 'display_name',
     ''
   )), '');
-  profile_username := lower(nullif(btrim(
-    coalesce(new.raw_user_meta_data ->> 'username', '')
-  ), ''));
 
-  if profile_full_name is null or length(profile_full_name) > 80 then
-    raise exception using errcode = '22023', message = 'profile_full_name_invalid';
+  if profile_full_name is not null and length(profile_full_name) <= 100 then
+    insert into public.profiles (id, full_name)
+    values (new.id, profile_full_name)
+    on conflict (id) do update
+      set full_name = excluded.full_name,
+          updated_at = now();
   end if;
-  if profile_username is null
-     or profile_username !~ '^[a-z0-9][a-z0-9_]{2,29}$' then
-    raise exception using errcode = '22023', message = 'profile_username_invalid';
-  end if;
-
-  insert into public.profiles (id, full_name, username)
-  values (new.id, profile_full_name, profile_username);
   return new;
 end;
 $$;
@@ -100,7 +91,7 @@ drop policy if exists aquasense_profiles_update_own on public.profiles;
 create policy aquasense_profiles_update_own
   on public.profiles for update to authenticated
   using (id = auth.uid())
-  with check (user_id = auth.uid());
+  with check (id = auth.uid());
 
 revoke all on function public.aquasense_create_profile_for_auth_user()
   from public, anon, authenticated;
