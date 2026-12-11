@@ -2757,27 +2757,17 @@ void updateOLED() {
   display.setCursor(0, 12);
   display.print("Turbidity");
 
-    display.setCursor(80, 12);
-  if (std::isfinite(latestSensorV)) {
-    display.printf("%.2f V", latestSensorV);
-  } else {
-    display.print("-- V");
-  }
+  display.setCursor(96, 12);
+  display.print("NTU");
 
-  const bool calibrationReady = isValidCleanWaterVoltage(TURBIDITY_V_CLEAR_VOLTS);
-  if (!calibrationReady) {
+  const calculationReady = isValidCleanWaterVoltage(TURBIDITY_V_CLEAR_VOLTS);
+  if (!calculationReady) {
     display.setTextSize(2);
     display.setCursor(0, 22);
-    display.print("CALIBRATE");
+    display.print("NTU ERROR");
     display.setTextSize(1);
     display.setCursor(0, 40);
-    if (std::isfinite(latestSensorV) &&
-        latestSensorV >= 0.0f &&
-        latestSensorV <= AQUASENSE_SENSOR_MAX_OUTPUT_VOLTS) {
-      display.printf("Sensor: %.2f V", latestSensorV);
-    } else {
-      display.print("Sensor: -- V");
-    }
+    display.print("Check NTU reference");
   } else {
     display.setTextSize(3);
     display.setCursor(0, 22);
@@ -2792,9 +2782,6 @@ void updateOLED() {
     } else {
       display.print("--");
     }
-    display.setTextSize(1);
-    display.setCursor(100, 38);
-    display.print("NTU");
   }
 
   display.setTextSize(1);
