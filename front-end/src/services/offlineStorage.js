@@ -12,9 +12,7 @@ import {
 import { selectRepresentativeNtuReadings } from './sensorReadings';
 import {
   normalizeCalibratedNtuValue,
-  normalizeClarityPercentage,
   normalizeNtuValue,
-  normalizeSensorVoltage,
 } from './ntuMeasurements';
 
 const READINGS_KEY = 'aquasense.offline.readings.v1';
@@ -151,21 +149,13 @@ export async function saveOfflineReading(reading) {
   if (!reading || typeof reading.device_reading_id !== 'string' || !UUID_RE.test(reading.device_reading_id)) {
     throw new Error('Offline reading must have a valid device_reading_id UUID.');
   }
-  const reportedNtu = normalizeNtuValue(reading.ntu_value);
-  const turbidityValue = reportedNtu === null ? null : reportedNtu;
-  const sensorVoltage = null;
-  const ntuCalibrated = reportedNtu !== null;
-  const clarityPercentage = reading.clarity_percentage === null || reading.clarity_percentage === undefined
-    ? null
-    : normalizeClarityPercentage(reading.clarity_percentage);
+  const ntuValue = normalizeNtuValue(reading.ntu_value);
   const waterStatus = reading.water_status || 'Uncalibrated';
-  if (turbidityValue === null || reportedNtu === null
-      || (reading.ntu_value !== null && reading.ntu_value !== undefined && reportedNtu === null)
-      || (reading.clarity_percentage !== null && reading.clarity_percentage !== undefined && clarityPercentage === null)
+  if (ntuValue === null
       || !WATER_STATUSES.has(waterStatus)
       || typeof reading.created_at !== 'string'
       || !Number.isFinite(Date.parse(reading.created_at))) {
-    throw new Error('Offline reading contains invalid sensor data.');
+    throw new Error('Offline reading must contain a valid firmware NTU value.');
   }
   return serialize(async () => {
     const current = await readDeviceRows(READINGS_KEY, deviceId);
@@ -175,10 +165,9 @@ export async function saveOfflineReading(reading) {
     if (existingIndex >= 0) {
       const existing = current[existingIndex];
       if (normalizeNtuValue(existing.ntu_value) !== null) return current;
-
       const restored = current.map((item, index) => (
         index === existingIndex
-          ? { ...item, turbidity_value: turbidityValue, ntu_value: reportedNtu, ntu_calibrated: true, sensor_voltage: null, synced: false, synced_at: null }
+          ? { ...item, ntu_value: ntuValue, water_status: waterStatus, synced: false, synced_at: null }
           : item
       ));
       await writeDeviceRows(READINGS_KEY, deviceId, restored);
@@ -188,12 +177,8 @@ export async function saveOfflineReading(reading) {
     const record = {
       id: reading.id || `ble:${reading.device_reading_id}`,
       device_reading_id: reading.device_reading_id,
-      device_id: reading.device_id,
-      turbidity_value: turbidityValue,
-      sensor_voltage: sensorVoltage,
-      ntu_value: ntuCalibrated ? reportedNtu : null,
-      ntu_calibrated: ntuCalibrated,
-      clarity_percentage: clarityPercentage,
+      device_id: deviceId,
+      ntu_value: ntuValue,
       water_status: waterStatus,
       created_at: reading.created_at,
       data_source: 'physical_sensor',
