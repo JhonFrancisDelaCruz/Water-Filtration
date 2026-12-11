@@ -13,6 +13,7 @@ import {
   clearOfflineReadings, queryOfflineReadingsPage, queryOfflineRepresentativeReadings,
 } from '../services/offlineStorage';
 import { useAquasense } from '../services/useAquasense';
+import { useMqtt } from '../services/useMqtt';
 import { classifyDataError } from '../services/networkErrors';
 import { formatNtuValue, normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 import {
@@ -98,6 +99,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
   const showDialog = useThemedDialog();
   const palette = getColors(dark);
   const topInset = useSafeTopInset();
+  const { clear: clearMqttReadings } = useMqtt();
   const {
     activeDeviceId,
     isOwner,
@@ -480,6 +482,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
           }
 
           clearLiveSensorReadings(activeDeviceId);
+          clearMqttReadings();
           setRecords([]);
           setTrendRecords([]);
           setRecordsDeviceId(activeDeviceId);
