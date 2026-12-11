@@ -152,7 +152,7 @@ export async function saveOfflineReading(reading) {
     throw new Error('Offline reading must have a valid device_reading_id UUID.');
   }
   const reportedNtu = normalizeNtuValue(reading.ntu_value);
-  const turbidityValue = reportedNtu === null ? null : Math.round(reportedNtu);
+  const turbidityValue = reportedNtu === null ? null : reportedNtu;
   const sensorVoltage = null;
   const ntuCalibrated = reportedNtu !== null;
   const clarityPercentage = reading.clarity_percentage === null || reading.clarity_percentage === undefined
