@@ -48,10 +48,27 @@ Deno.serve(async (request) => {
   }
 
   try {
-    const envelope = await request.json();
+    // EMQX can render an absent rule-template field as the bare token
+    // "undefined", which is not valid JSON. Normalize only bare JSON values
+    // before parsing; quoted text and numeric values remain untouched.
+    const rawEnvelope = await request.text();
+    let envelope: any;
+    try {
+      envelope = JSON.parse(rawEnvelope);
+    } catch (parseError) {
+      const normalizedEnvelope = rawEnvelope.replace(
+        /(:\\s*)undefined(?=\\s*[,}])/g,
+        "$1null",
+      );
+      try {
+        envelope = JSON.parse(normalizedEnvelope);
+      } catch {
+        throw parseError;
+      }
+    }
 
     const body = typeof envelope?.payload === "string"
-      ? JSON.parse(envelope.payload)
+      ? JSON.parse(envelope.payload.replace(/(:\\s*)undefined(?=\\s*[,}])/g, "$1null"))
       : envelope?.payload;
 
     if (!body || typeof body !== "object" || Array.isArray(body)) {
