@@ -279,8 +279,6 @@ export default function TurbidityChart({
               {points.map((point, index) => {
                 const x = getX(point, index);
                 const y = getY(point.value);
-                const isLatest = index === points.length - 1;
-
                 return (
                   <React.Fragment key={`${pointKey(point)}-${index}`}>
                     <Circle
@@ -289,16 +287,6 @@ export default function TurbidityChart({
                       r={3}
                       fill={lineColor}
                     />
-                    {isLatest && (
-                      <Circle
-                        cx={x}
-                        cy={y}
-                        r={3}
-                        fill={lineColor}
-                        stroke={dark ? colors.card : '#FFFFFF'}
-                        strokeWidth={2}
-                      />
-                    )}
                     <Circle
                       cx={x}
                       cy={y}
