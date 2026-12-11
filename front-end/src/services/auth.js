@@ -357,7 +357,9 @@ export function AuthProvider({ children }) {
   const resetPassword = useCallback(async (email) => {
     if (!supabase) throw new Error('Supabase is not configured.');
     const normalizedEmail = normalizeEmail(email);
-    const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail);
+    const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+      redirectTo: 'aquasense://auth/callback',
+    });
     if (error) throw error;
   }, []);
 
