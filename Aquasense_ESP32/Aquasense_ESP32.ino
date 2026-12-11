@@ -556,20 +556,14 @@ void notifyBleTurbidity(bool includePersistId) {
     : (isTimeSynced() ? static_cast<unsigned long>(time(nullptr)) : 0UL);
   const bool hasPersistId = includePersistId && latestPersistReadingId.length() == 36;
   const char* persistId = hasPersistId ? latestPersistReadingId.c_str() : "";
-  const float sensorVoltage = latestValid
-    && std::isfinite(latestFilteredSensorV)
-    && latestFilteredSensorV >= 0.0f
-    && latestFilteredSensorV <= AQUASENSE_SENSOR_MAX_OUTPUT_VOLTS
-    ? latestFilteredSensorV : -1.0f;
-  const bool ntuCalibrated = TURBIDITY_NTU_CALIBRATED
-    && latestValid && std::isfinite(latestNtu);
-  const float turbidityNtu = ntuCalibrated
-    ? latestNtu : -1.0f;
+  const bool hasNtu = latestValid && std::isfinite(latestNtu)
+    && latestNtu >= 0.0f && latestNtu <= AQUASENSE_NTU_MAX_VALUE;
+  const float turbidityNtu = hasNtu ? latestNtu : -1.0f;
   const float clarityPercentage = latestValid
     ? latestClarityPercentage : NAN;
   char ntuText[24];
   char clarityText[24];
-  if (ntuCalibrated) {
+  if (hasNtu) {
     snprintf(ntuText, sizeof(ntuText), "%.2f", turbidityNtu);
   } else {
     snprintf(ntuText, sizeof(ntuText), "null");
@@ -579,22 +573,19 @@ void notifyBleTurbidity(bool includePersistId) {
   } else {
     snprintf(clarityText, sizeof(clarityText), "null");
   }
-  char payload[184];
+  char payload[160];
   const int payloadLength = snprintf(
     payload,
     sizeof(payload),
-    "T2|%s|%u|%d|%lu|%s|%u|%.3f|%s|%u|%s|%d",
+    "T3|%s|%u|%d|%lu|%s|%u|%s|%s",
     turbidityBleStatusCode(),
-    latestValid ? 1U : 0U,
+    hasNtu ? 1U : 0U,
     latestSpread,
     epoch,
     persistId,
     hasPersistId ? 1U : 0U,
-    sensorVoltage,
     ntuText,
-    ntuCalibrated ? 1U : 0U,
-    clarityText,
-    latestAdc);
+    clarityText);
   if (payloadLength < 0 || static_cast<size_t>(payloadLength) >= sizeof(payload)) return;
   bleTurbidity.setValue(
     reinterpret_cast<const uint8_t*>(payload),
@@ -2653,10 +2644,11 @@ void filterSensorReadings() {
     }
   }
 
-  latestRawNtu = latestValid && TURBIDITY_NTU_CALIBRATED
+  // NTU is calculated on the ESP32 only. ADC and voltage remain internal.
+  latestRawNtu = latestValid
     ? calculateNTU(latestSensorV, TURBIDITY_V_CLEAR_VOLTS)
     : NAN;
-  latestNtu = latestValid && TURBIDITY_NTU_CALIBRATED
+  latestNtu = latestValid
     ? calculateNTU(latestFilteredSensorV, TURBIDITY_V_CLEAR_VOLTS)
     : NAN;
   latestClarityPercentage = latestValid
@@ -2913,20 +2905,13 @@ bool isCompleteQueueRecord(const String& payload) {
       timestamp[10] != 'T' || timestamp[13] != ':' || timestamp[16] != ':' ||
       timestamp[19] != 'Z') return false;
 
-  const int turbidityKey = payload.indexOf("\"turbidity_value\":");
-  const int rawAdcKey = payload.indexOf("\"raw_adc\":");
-  const int adcKey = turbidityKey >= 0 ? turbidityKey : rawAdcKey;
-  if (adcKey < 0) return false;
-  if (adcKey >= 0) {
-    const char* fieldName = turbidityKey >= 0
-      ? "\"turbidity_value\":"
-      : "\"raw_adc\":";
-    const char* adcStart = payload.c_str() + adcKey + strlen(fieldName);
-    char* adcEnd = nullptr;
-    const long adc = strtol(adcStart, &adcEnd, 10);
-    if (adcEnd == adcStart || (*adcEnd != ',' && *adcEnd != '}') ||
-        adc < 0 || adc > 4095) return false;
-  }
+  const int ntuKey = payload.indexOf("\"ntu_value\":");
+  if (ntuKey < 0) return false;
+  const char* ntuStart = payload.c_str() + ntuKey + strlen("\"ntu_value\":");
+  char* ntuEnd = nullptr;
+  const float ntu = strtof(ntuStart, &ntuEnd);
+  if (ntuEnd == ntuStart || (*ntuEnd != ',' && *ntuEnd != '}') ||
+      !std::isfinite(ntu) || ntu < 0.0f || ntu > AQUASENSE_NTU_MAX_VALUE) return false;
 
   return payload.indexOf("\"water_status\":\"Good\"") >= 0 ||
          payload.indexOf("\"water_status\":\"Warning\"") >= 0 ||
@@ -3004,24 +2989,17 @@ bool enqueueReading(const String& readingId, unsigned long epoch) {
   char stamp[25];
   strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &utc);
 
-  const bool ntuCalibrated = TURBIDITY_NTU_CALIBRATED
-    && latestValid && std::isfinite(latestNtu);
-  const String ntuJson = ntuCalibrated
-    ? String(latestNtu, 2)
-    : String("null");
+  const bool hasNtu = latestValid && std::isfinite(latestNtu)
+    && latestNtu >= 0.0f && latestNtu <= AQUASENSE_NTU_MAX_VALUE;
+  if (!hasNtu) return false;
   const String clarityJson = latestValid && std::isfinite(latestClarityPercentage)
     ? String(latestClarityPercentage, 2)
     : String("null");
   String payload = "{\"device\":\"ESP32-S3\",\"device_id\":\"" + provisionedDeviceId +
     "\",\"reading_id\":\"" + readingId + "\",\"timestamp\":\"" + String(stamp) +
     "\",\"recorded_at\":\"" + String(stamp) +
-    "\",\"valid\":true,\"mode\":\"analog\",\"ntu_value\":" + ntuJson +
-    ",\"ntu_calibrated\":" + String(ntuCalibrated ? "true" : "false") +
+    "\",\"valid\":true,\"mode\":\"analog\",\"ntu_value\":" + String(latestNtu, 2) +
     ",\"clarity_percentage\":" + clarityJson +
-    ",\"turbidity_value\":" + String(latestAdc) +
-    ",\"voltage\":" + String(latestSensorV, 3) +
-    ",\"filtered_voltage\":" + String(latestFilteredSensorV, 3) +
-    ",\"sensor_voltage\":" + String(latestFilteredSensorV, 3) +
     ",\"water_status\":\"" + classifyWaterQuality(latestAdc) + "\"}";
 
   char path[72];
