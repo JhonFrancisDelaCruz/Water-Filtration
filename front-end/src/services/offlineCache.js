@@ -1,9 +1,5 @@
 import { filterDeviceRecords, requireDeviceId } from './deviceScope.js';
-import {
-  normalizeClarityPercentage,
-  normalizeNtuValue,
-  normalizeSensorVoltage,
-} from './ntuMeasurements.js';
+import { normalizeNtuValue } from './ntuMeasurements.js';
 
 const MAX_CACHED_READINGS = 2000;
 const MAX_CACHED_CYCLES = 200;
@@ -25,18 +21,9 @@ export function mergeCachedReadings(existingRows, incomingRows, deviceId) {
   );
 
   for (const reading of filterDeviceRecords(incomingRows, scopedDeviceId)) {
-    const reportedNtu = normalizeNtuValue(reading.ntu_value);
-    const ntuCalibrated = reportedNtu !== null;
-    const compatibilityValue = reportedNtu === null ? null : reportedNtu;
-    const sensorVoltage = null;
-    const clarityPercentage = reading.clarity_percentage === null || reading.clarity_percentage === undefined
-      ? null
-      : normalizeClarityPercentage(reading.clarity_percentage);
+    const ntu = normalizeNtuValue(reading.ntu_value);
     if (reading.data_source !== 'physical_sensor'
-        || reportedNtu === null
-        || (reading.sensor_voltage !== null && reading.sensor_voltage !== undefined && sensorVoltage === null)
-        || (reading.ntu_value !== null && reading.ntu_value !== undefined && reportedNtu === null)
-        || (reading.clarity_percentage !== null && reading.clarity_percentage !== undefined && clarityPercentage === null)
+        || ntu === null
         || !Number.isFinite(Date.parse(reading.created_at))) {
       continue;
     }
@@ -47,14 +34,13 @@ export function mergeCachedReadings(existingRows, incomingRows, deviceId) {
     if (existing && !existing.synced) continue;
 
     rows.set(identity, {
-      ...reading,
       id: String(reading.id || identity),
+      device_reading_id: identity,
       device_id: scopedDeviceId,
-      turbidity_value: compatibilityValue,
-      sensor_voltage: sensorVoltage,
-      ntu_value: ntuCalibrated ? reportedNtu : null,
-      ntu_calibrated: ntuCalibrated,
-      clarity_percentage: clarityPercentage,
+      ntu_value: ntu,
+      water_status: reading.water_status || 'Uncalibrated',
+      created_at: reading.created_at,
+      data_source: 'physical_sensor',
       source_mode: 'cloud_cache',
       synced: true,
       synced_at: reading.created_at,
@@ -83,12 +69,13 @@ export function mergeCachedCycles(existingRows, incomingRows, deviceId) {
     const identity = cycleIdentity(cycle);
     const existing = rows.get(identity);
     if (existing && !existing.synced) continue;
-
     rows.set(identity, {
       ...cycle,
+      id: String(cycle.id || identity),
       device_id: scopedDeviceId,
       source_mode: 'cloud_cache',
       synced: true,
+      synced_at: cycle.completed_at || cycle.started_at,
     });
   }
 
