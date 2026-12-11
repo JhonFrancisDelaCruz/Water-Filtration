@@ -431,7 +431,7 @@ export default function SettingsScreen({
         ) : null}
       </SettingsSection>
 
-      {!hasOwnedDevice && assignmentStatus === 'confirmed' ? (
+      {!hasOwnedDevice && !activeDeviceId ? (
         <SettingsSection title="MANAGEMENT">
           <SettingsGroup palette={palette}>
             <SettingRow
