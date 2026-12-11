@@ -772,8 +772,8 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
           type: 'completed',
           device_id: deviceId,
           cycleNumber: parsed.cycleNumber,
-          initialAdc: parsed.initialNtu,
-          finalAdc: parsed.finalNtu,
+          initialNtu: parsed.initialNtu,
+          finalNtu: parsed.finalNtu,
           timestamp: new Date().toISOString(),
           message: `Filtration cycle #${parsed.cycleNumber} completed.`,
         });
@@ -782,7 +782,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
           type: 'started',
           device_id: deviceId,
           cycleNumber: parsed.cycleNumber,
-          initialAdc: parsed.initialNtu,
+          initialNtu: parsed.initialNtu,
           timestamp: new Date().toISOString(),
           message: `Filtration cycle #${parsed.cycleNumber} started.`,
         });
