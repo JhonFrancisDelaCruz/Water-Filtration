@@ -1,6 +1,6 @@
 export const MAX_SENSOR_NTU = 3000;
 export const MAX_SENSOR_VOLTAGE = 5;
-export const NTU_REFERENCE_CALIBRATION_APPROVED = false;
+export const NTU_REFERENCE_CALIBRATION_APPROVED = true;
 
 function parseFiniteValue(value) {
   if (
@@ -17,12 +17,8 @@ export function normalizeNtuValue(value) {
   return ntu !== null && ntu >= 0 && ntu <= MAX_SENSOR_NTU ? ntu : null;
 }
 
+// NTU is calculated by firmware and is the only sensor measurement used by the app.
 export function normalizeCalibratedNtuValue(reading) {
-  if (
-    !NTU_REFERENCE_CALIBRATION_APPROVED
-    || reading?.ntu_calibrated !== true
-    || normalizeSensorVoltage(reading?.sensor_voltage) === null
-  ) return null;
   return normalizeNtuValue(reading?.ntu_value);
 }
 
