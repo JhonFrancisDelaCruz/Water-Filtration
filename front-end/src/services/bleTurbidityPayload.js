@@ -15,13 +15,14 @@ function mapBleStatusCode(code) {
 
 export function parseBleTurbidityPayload(raw) {
   if (!raw || typeof raw !== 'string') return null;
+  const version4 = raw.startsWith('T4|');
   const version3 = raw.startsWith('T3|');
   const version2 = raw.startsWith('T2|');
-  if (!version3 && !version2 && !raw.startsWith('T|')) return null;
+  if (!version4 && !version3 && !version2 && !raw.startsWith('T|')) return null;
   const parts = raw.split('|');
-  if (parts.length < (version3 ? 7 : version2 ? 10 : 8)) return null;
+  if (parts.length < (version4 ? 8 : version3 ? 7 : version2 ? 10 : 8)) return null;
 
-  const offset = (version2 || version3) ? 0 : 1;
+  const offset = (version2 || version3 || version4) ? 0 : 1;
   const validFlag = parts[2 + offset].trim();
   if (validFlag !== '0' && validFlag !== '1') return null;
 
@@ -33,13 +34,15 @@ export function parseBleTurbidityPayload(raw) {
   const epoch = /^\d+$/.test(epochText) ? Number(epochText) : 0;
 
   const statusInfo = mapBleStatusCode(parts[1 + offset].trim());
-  const readingId = String(version3 ? parts[4] : parts[5 + offset] || '').trim();
-  const persist = String(version3 ? parts[5] : parts[6 + offset]).trim() === '1';
-  const ntuText = (version3 ? parts[6] : parts[8 + offset])?.trim() || '';
+  const readingId = String((version3 || version4) ? parts[4] : parts[5 + offset] || '').trim();
+  const persist = String((version3 || version4) ? parts[5] : parts[6 + offset]).trim() === '1';
+  const ntuText = (version3 || version4 ? parts[6] : parts[8 + offset])?.trim() || '';
+  const clarityText = version4 ? parts[7]?.trim() : '';
+  const clarityValue = /^-?\\d+(\\.\\d+)?$/.test(clarityText) ? Number(clarityText) : null;
   const ntuValue = /^-?\d+(\.\d+)?$/.test(ntuText)
     ? Number(ntuText)
     : null;
-  const calibrationFlag = version3 ? '1' : version2 ? parts[9].trim() : '0';
+  const calibrationFlag = (version3 || version4) ? '1' : version2 ? parts[9].trim() : '0';
   if (calibrationFlag !== '0' && calibrationFlag !== '1') return null;
   const ntuCalibrated = calibrationFlag === '1'
     && Number.isFinite(ntuValue)
@@ -55,6 +58,9 @@ export function parseBleTurbidityPayload(raw) {
     waterStatus: statusInfo.waterStatus,
     fault: statusInfo.fault,
     ntuValue: ntuCalibrated ? ntuValue : null,
+    clarityPercentage: Number.isFinite(clarityValue) && clarityValue >= 0 && clarityValue <= 100
+      ? clarityValue
+      : null,
     spread: Number.isFinite(spread) ? spread : 0,
     createdAt,
     readingId: UUID_V4_RE.test(readingId) ? readingId : '',
