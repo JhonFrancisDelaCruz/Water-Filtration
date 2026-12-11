@@ -1,6 +1,4 @@
 export const MAX_SENSOR_NTU = 3000;
-export const MAX_SENSOR_VOLTAGE = 5;
-export const NTU_REFERENCE_CALIBRATION_APPROVED = true;
 
 function parseFiniteValue(value) {
   if (
@@ -17,23 +15,9 @@ export function normalizeNtuValue(value) {
   return ntu !== null && ntu >= 0 && ntu <= MAX_SENSOR_NTU ? ntu : null;
 }
 
-// NTU is calculated by firmware and is the only sensor measurement used by the app.
+// The app accepts and displays the NTU value calculated by ESP32 firmware.
 export function normalizeCalibratedNtuValue(reading) {
   return normalizeNtuValue(reading?.ntu_value);
-}
-
-export function normalizeSensorVoltage(value) {
-  const voltage = parseFiniteValue(value);
-  return voltage !== null && voltage >= 0 && voltage <= MAX_SENSOR_VOLTAGE
-    ? voltage
-    : null;
-}
-
-export function normalizeClarityPercentage(value) {
-  const percentage = parseFiniteValue(value);
-  return percentage !== null && percentage >= 0 && percentage <= 100
-    ? percentage
-    : null;
 }
 
 export function formatNtuValue(value) {
