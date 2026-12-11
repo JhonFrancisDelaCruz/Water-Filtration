@@ -127,6 +127,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     isOwner,
     offlineModeEnabled,
     offlineModeLoading,
+    setOfflineModeEnabled,
     loading: deviceLoading,
     error: deviceSelectionError,
   } = useDevice();
@@ -1003,17 +1004,13 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       }
 
       bleAdapterPoweredOnRef.current = false;
-      clearReconnectTimer();
-      void cleanupBleSubscriptions();
-      setBleStatus('disconnected');
-      resetLiveBleReadings();
-      setBleError(state === 'Unauthorized'
-        ? 'Bluetooth permission is unavailable. Re-enable Nearby devices permission in Android Settings.'
+      void disableOfflineModeAfterBleLoss(state === 'Unauthorized'
+        ? 'Bluetooth permission is unavailable. Offline Mode has been turned off. Re-enable Nearby devices permission in Android Settings.'
         : state === 'Unsupported'
-          ? 'This device does not support Bluetooth Low Energy.'
-          : 'Bluetooth is turned off. Enable Bluetooth on your phone to reconnect.');
+          ? 'This device does not support Bluetooth Low Energy. Offline Mode has been turned off.'
+          : 'Bluetooth is turned off. Offline Mode has been turned off.');
     };
-  }, [clearReconnectTimer, cleanupBleSubscriptions, resetLiveBleReadings, scheduleBleReconnect]);
+  }, [disableOfflineModeAfterBleLoss, scheduleBleReconnect]);
 
   const disconnectBle = useCallback(async () => {
     manualBleDisconnect.current = true;
@@ -1029,6 +1026,27 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       setBleError('');
     }
   }, [cleanupBleSubscriptions, clearReconnectTimer, resetLiveBleReadings]);
+
+  // A dropped BLE connection must switch Offline Mode off instead of leaving
+  // its control enabled or silently trying to reconnect in the background.
+  const disableOfflineModeAfterBleLoss = useCallback(async (reason = 'Bluetooth connection was lost. Offline Mode has been turned off.') => {
+    manualBleDisconnect.current = true;
+    bleAutoReconnectRef.current = false;
+    reconnectAttemptsRef.current = 0;
+    clearReconnectTimer();
+    bleBoundDeviceIdRef.current = '';
+    await cleanupBleSubscriptions();
+    try {
+      if (offlineModeEnabled) await setOfflineModeEnabled(false);
+    } catch (storageError) {
+      console.warn('[BLE] Could not turn off Offline Mode after disconnect:', storageError?.message || storageError);
+    }
+    if (mountedRef.current) {
+      setBleStatus('disconnected');
+      resetLiveBleReadings();
+      setBleError(reason);
+    }
+  }, [cleanupBleSubscriptions, clearReconnectTimer, offlineModeEnabled, resetLiveBleReadings, setOfflineModeEnabled]);
 
   // A saved Offline Mode preference must reconnect after app restart. If that
   // connection cannot be established, clear the preference so the app returns
@@ -1047,16 +1065,15 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       .catch((connectionError) => {
         if (activeDeviceIdRef.current !== deviceId) return;
         const reason = connectionError?.message || 'Bluetooth is temporarily unavailable.';
-        console.warn('[Offline Mode] Bluetooth connection failed; keeping Offline Mode enabled and retrying:', reason);
-        setBleError(reason);
-        scheduleBleReconnectRef.current?.(reason);
+        console.warn('[Offline Mode] Bluetooth connection failed; turning Offline Mode off:', reason);
+        await disableOfflineModeAfterBleLoss(`${reason} Offline Mode has been turned off.`);
       })
       .finally(() => {
         if (offlineModeConnectAttemptRef.current === deviceId) {
           offlineModeConnectAttemptRef.current = '';
         }
       });
-  }, [activeDeviceId, bleStatus, connectBle, isOwner, offlineModeEnabled]);
+  }, [activeDeviceId, bleStatus, connectBle, disableOfflineModeAfterBleLoss, isOwner, offlineModeEnabled]);
 
   const markLocalAlertRead = useCallback(async (alertId) => {
     if (!activeDeviceId) return;
@@ -1176,14 +1193,13 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         return;
       }
 
-      resetLiveBleReadings();
-      scheduleBleReconnect(
+      void disableOfflineModeAfterBleLoss(
         interrupted
-          ? (disconnectErr?.message || 'Bluetooth connection to ESP32-S3 was lost. Reconnecting…')
-          : 'ESP32-S3 Bluetooth disconnected.'
+          ? (disconnectErr?.message || 'Bluetooth connection to ESP32-S3 was lost. Offline Mode has been turned off.')
+          : 'ESP32-S3 Bluetooth disconnected. Offline Mode has been turned off.'
       );
     });
-  }, [cleanupBleSubscriptions, resetLiveBleReadings, scheduleBleReconnect]);
+  }, [cleanupBleSubscriptions, disableOfflineModeAfterBleLoss, resetLiveBleReadings]);
 
   // Refresh the ESP32's Wi-Fi/MQTT state without changing the existing sensor payload.
   useEffect(() => {
@@ -1192,14 +1208,11 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       if (isBleConnected()) {
         void writeBleCommand('PING').catch(() => {});
       } else {
-        bleBoundDeviceIdRef.current = '';
-        void cleanupBleSubscriptions();
-        resetLiveBleReadings();
-        scheduleBleReconnect('Bluetooth connection to ESP32-S3 was lost. Reconnecting…');
+        void disableOfflineModeAfterBleLoss('Bluetooth connection to ESP32-S3 was lost. Offline Mode has been turned off.');
       }
     }, 15000);
     return () => clearInterval(timer);
-  }, [bleStatus, cleanupBleSubscriptions, resetLiveBleReadings, scheduleBleReconnect]);
+  }, [bleStatus, disableOfflineModeAfterBleLoss]);
 
   // Periodic clock tick for freshness calculations + automatic sync checks when unsynced records exist.
   useEffect(() => {
@@ -1219,10 +1232,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       if (state === 'active') {
         setNowMs(Date.now());
         if (bleStatus === 'connected' && !isBleConnected()) {
-          void cleanupBleSubscriptions();
-          bleBoundDeviceIdRef.current = '';
-          resetLiveBleReadings();
-          scheduleBleReconnect('Bluetooth connection was closed while the app was in the background.');
+          void disableOfflineModeAfterBleLoss('Bluetooth connection was closed while the app was in the background. Offline Mode has been turned off.');
         }
         void refresh();
         if (isOwner && unsyncedCount > 0) {
@@ -1231,7 +1241,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       }
     });
     return () => sub.remove();
-  }, [bleStatus, cleanupBleSubscriptions, isOwner, refresh, resetLiveBleReadings, scheduleBleReconnect, syncOfflineData, unsyncedCount]);
+  }, [bleStatus, disableOfflineModeAfterBleLoss, isOwner, refresh, syncOfflineData, unsyncedCount]);
 
   // Existing Supabase polling + realtime subscription.
   useEffect(() => {
