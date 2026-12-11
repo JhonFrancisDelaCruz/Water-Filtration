@@ -50,7 +50,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
   const [retrying, setRetrying] = useState(false);
   const currentTimeMs = nowMs;
   const isBleMode = connectionMode === 'bluetooth_offline';
-  const useCachedData = offlineModeEnabled || connectionMode !== 'wifi_online';
+  const useCachedData = offlineModeEnabled || (connectionMode !== 'wifi_online' && mqttStatus !== 'connected');
   const readings = useMemo(() => {
     if (!activeDeviceId) return [];
     if (isBleMode || offlineModeEnabled) return storedReadings;
