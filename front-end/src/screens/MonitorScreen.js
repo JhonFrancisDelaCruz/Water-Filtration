@@ -224,7 +224,6 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
               data={chartData}
               unit="NTU"
               maxValue={3000}
-              maxGapMs={30000}
             />
           ) : (
             <Text style={[styles.cardSub, styles.empty, { color: palette.mutedText }]}>
