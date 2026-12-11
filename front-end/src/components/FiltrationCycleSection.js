@@ -50,7 +50,6 @@ export default function FiltrationCycleSection() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [busyDeviceId, setBusyDeviceId] = useState('');
-  const [readyDeviceId, setReadyDeviceId] = useState('');
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
 
@@ -144,7 +143,6 @@ export default function FiltrationCycleSection() {
   const progressPercentage = targetReached
     ? 100
     : calculateCycleProgress(completed.length, passTarget);
-  const readyForPass = readyDeviceId === activeDeviceId;
   const focusStep = activeCycle
     ? activeCycle.cycle_number
     : targetReached
@@ -152,14 +150,6 @@ export default function FiltrationCycleSection() {
       : nextPassNumber;
   const stepNumbers = getVisibleStepNumbers(passTarget, focusStep);
   const completedPassNumbers = new Set(completed.map((cycle) => cycle.cycle_number));
-
-  useEffect(() => {
-    setReadyDeviceId('');
-  }, [activeDeviceId]);
-
-  useEffect(() => {
-    if (activeCycle || targetReached) setReadyDeviceId('');
-  }, [activeCycle, targetReached]);
 
   if (!activeDeviceId) {
     return (
@@ -208,7 +198,6 @@ export default function FiltrationCycleSection() {
       keepConnected: bleStatus === 'connected',
       latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
     });
-    setReadyDeviceId('');
   };
 
   const confirmCompletion = () => {
@@ -325,8 +314,7 @@ export default function FiltrationCycleSection() {
         {stepNumbers.map((stepNumber, index) => {
           const isCompleted = completedPassNumbers.has(stepNumber);
           const isActive = activeCycle?.cycle_number === stepNumber;
-          const isReady = readyForPass && nextPassNumber === stepNumber;
-          const isFocused = isCompleted || isActive || isReady;
+          const isFocused = isCompleted || isActive;
           const leftStepCompleted = index > 0
             && completedPassNumbers.has(stepNumbers[index - 1]);
           const rightStepCompleted = completedPassNumbers.has(stepNumber);
@@ -376,8 +364,6 @@ export default function FiltrationCycleSection() {
         <Text style={[styles.subStatusText, styles.subStatusRight, { color: colors.textStrong }]}>
           {activeCycle
             ? `Pass ${activeCycle.cycle_number}${passTarget === null ? '' : ` of ${passTarget}`} · in progress`
-            : readyForPass
-              ? `Pass ${nextPassNumber} ready to start`
             : targetReached
               ? 'Target reached'
               : `Next · Pass ${nextPassNumber}`}
@@ -432,9 +418,7 @@ export default function FiltrationCycleSection() {
         loading={visibleBusy}
         onPress={activeCycle
           ? confirmCompletion
-          : readyForPass
-            ? () => { void runAction(startCycle); }
-            : () => { setReadyDeviceId(activeDeviceId); }}
+          : () => { void runAction(startCycle); }}
         disabled={
           !isOwner
           || !activeDeviceId
