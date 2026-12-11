@@ -569,10 +569,9 @@ void notifyBleTurbidity(bool includePersistId) {
   const int payloadLength = snprintf(
     payload,
     sizeof(payload),
-    "T3|%s|%u|%d|%lu|%s|%u|%s",
+    "T3|%s|%u|%lu|%s|%u|%s",
     turbidityBleStatusCode(),
     hasNtu ? 1U : 0U,
-    latestSpread,
     epoch,
     persistId,
     hasPersistId ? 1U : 0U,
