@@ -14,7 +14,7 @@ const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
 const LEGACY_READING_COLUMNS =
   'id, device_reading_id, device_id, water_status, created_at, data_source';
 const CURRENT_READING_COLUMNS =
-  'id, device_reading_id, device_id, ntu_value, water_status, created_at, data_source';
+  'id, device_reading_id, device_id, ntu_value, clarity_percentage, water_status, created_at, data_source';
 let warnedMissingNtuSchema = false;
 
 const webSessionStorage = {
