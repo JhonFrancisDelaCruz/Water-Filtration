@@ -4,11 +4,7 @@ export type JsonRecord = Record<string, unknown>;
 export type ValidReading = JsonRecord & {
   device_id: string;
   device_reading_id: string;
-  turbidity_value: number;
-  sensor_voltage?: number | null;
-  ntu_value?: number | null;
-  ntu_calibrated?: boolean;
-  clarity_percentage?: number | null;
+  ntu_value: number;
   water_status: string;
   created_at: string;
 };
@@ -72,34 +68,19 @@ export function isValidReading(value: unknown): value is ValidReading {
     return false;
   }
 
-  const turbidityValue = value.turbidity_value;
-  const ntuValue = value.ntu_value;
-  const clarityPercentage = value.clarity_percentage;
-  const validNtu = typeof ntuValue === "number"
-    && Number.isFinite(ntuValue)
-    && ntuValue >= 0
-    && ntuValue <= 3000;
-  const validCompatibilityValue = typeof turbidityValue === "number"
-    && Number.isFinite(turbidityValue)
-    && turbidityValue >= 0
-    && turbidityValue <= 3000;
-  const validClarity = clarityPercentage === undefined || clarityPercentage === null
-    || (typeof clarityPercentage === "number"
-      && Number.isFinite(clarityPercentage)
-      && clarityPercentage >= 0
-      && clarityPercentage <= 100);
-  return validNtu && validCompatibilityValue && validClarity;
+  return typeof value.ntu_value === "number"
+    && Number.isFinite(value.ntu_value)
+    && value.ntu_value >= 0
+    && value.ntu_value <= 3000;
 }
 
 export function prepareReadingForSync(reading: ValidReading): ValidReading {
-  const ntu = Number(reading.ntu_value);
   return {
-    ...reading,
-    turbidity_value: ntu,
-    sensor_voltage: null,
-    ntu_value: ntu,
-    ntu_calibrated: true,
-    clarity_percentage: reading.clarity_percentage ?? null,
+    device_id: reading.device_id,
+    device_reading_id: reading.device_reading_id,
+    ntu_value: reading.ntu_value,
+    water_status: reading.water_status,
+    created_at: reading.created_at,
   };
 }
 
