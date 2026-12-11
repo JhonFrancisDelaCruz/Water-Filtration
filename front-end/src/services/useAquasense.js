@@ -170,6 +170,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const syncIdleWaiters = useRef([]);
   const historyClearInProgress = useRef(false);
   const bleConnecting = useRef(false);
+  const bleConnectPromiseRef = useRef(null);
   const manualBleDisconnect = useRef(false);
   const bleAutoReconnectRef = useRef(false);
   const reconnectTimerRef = useRef(null);
@@ -845,7 +846,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     }
   }, []);
 
-  const connectBle = useCallback(async () => {
+  const connectBle = useCallback(() => {
+    if (bleConnectPromiseRef.current) return bleConnectPromiseRef.current;
+    const operation = (async () => {
     const deviceId = activeDeviceId;
     if (!deviceId) throw new Error('Select an authorized device before connecting over Bluetooth.');
     if (bleConnecting.current) return;
@@ -947,6 +950,12 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     } finally {
       bleConnecting.current = false;
     }
+    })();
+    const tracked = operation.finally(() => {
+      if (bleConnectPromiseRef.current === tracked) bleConnectPromiseRef.current = null;
+    });
+    bleConnectPromiseRef.current = tracked;
+    return tracked;
   }, [activeDeviceId, cleanupBleSubscriptions, clearReconnectTimer, handleIncomingCycleState, handleIncomingDeviceState, handleIncomingTurbidity, isOwner]);
 
   const scheduleBleReconnect = useCallback((reason = '') => {
@@ -1313,7 +1322,14 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     return () => clearTimeout(timer);
   }, [effectiveBackendStatus, isOwner, syncOfflineData, visibleUnsyncedCount]);
 
-  const cloudLatest = scopedSnapshot.readings[0] || null;
+  const cloudReadings = useMemo(
+    () => mergeSensorReadings(
+      filterDeviceRecords(scopedSnapshot.readings, activeDeviceId),
+      filterDeviceRecords(realtimeReadings, activeDeviceId),
+    ),
+    [activeDeviceId, realtimeReadings, scopedSnapshot.readings],
+  );
+  const cloudLatest = cloudReadings[0] || null;
   const cloudActivity = useMemo(
     () => getDeviceActivity(scopedSnapshot.device, cloudLatest, nowMs),
     [scopedSnapshot.device, cloudLatest, nowMs],
@@ -1321,10 +1337,11 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const wifiOnline = effectiveBackendStatus === 'connected' && cloudActivity.isOnline;
 
   const connectionMode = useMemo(() => {
-    if (bleActiveForDevice) return 'bluetooth_offline';
-    if (effectiveBackendStatus === 'connected') return 'wifi_online';
+    // BLE is the active monitoring source only when the user explicitly enables Offline Mode.
+    if (offlineModeEnabled && bleActiveForDevice) return 'bluetooth_offline';
+    if (!offlineModeEnabled && effectiveBackendStatus === 'connected') return 'wifi_online';
     return 'disconnected';
-  }, [effectiveBackendStatus, bleActiveForDevice]);
+  }, [effectiveBackendStatus, bleActiveForDevice, offlineModeEnabled]);
 
   const cachedAndSnapshotReadings = useMemo(
     () => mergeSensorReadings(scopedOfflineReadings, scopedSnapshot.readings),
