@@ -130,6 +130,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     isOwner,
     offlineModeEnabled,
     offlineModeLoading,
+    setOfflineModeEnabled,
     loading: deviceLoading,
     error: deviceSelectionError,
   } = useDevice();
@@ -171,6 +172,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const historyClearInProgress = useRef(false);
   const bleConnecting = useRef(false);
   const bleConnectPromiseRef = useRef(null);
+  const offlineModeConnectAttemptRef = useRef('');
   const manualBleDisconnect = useRef(false);
   const bleAutoReconnectRef = useRef(false);
   const reconnectTimerRef = useRef(null);
@@ -1036,6 +1038,36 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       setBleError('');
     }
   }, [cleanupBleSubscriptions, clearReconnectTimer, resetLiveBleReadings]);
+
+  // A saved Offline Mode preference must reconnect after app restart. If that
+  // connection cannot be established, clear the preference so the app returns
+  // to Online/Waiting mode instead of staying falsely in Offline Mode.
+  useEffect(() => {
+    const deviceId = activeDeviceId;
+    if (!offlineModeEnabled || !deviceId || !isOwner) {
+      offlineModeConnectAttemptRef.current = '';
+      return;
+    }
+    if (bleStatus === 'connected' || bleStatus === 'connecting' || bleStatus === 'reconnecting') return;
+    if (offlineModeConnectAttemptRef.current === deviceId) return;
+
+    offlineModeConnectAttemptRef.current = deviceId;
+    void connectBle()
+      .catch(async (connectionError) => {
+        if (activeDeviceIdRef.current !== deviceId) return;
+        console.warn('[Offline Mode] Bluetooth connection failed; disabling Offline Mode:', connectionError?.message || connectionError);
+        try {
+          await setOfflineModeEnabled(false);
+        } catch (storageError) {
+          console.warn('[Offline Mode] Could not clear saved preference:', storageError?.message || storageError);
+        }
+      })
+      .finally(() => {
+        if (offlineModeConnectAttemptRef.current === deviceId) {
+          offlineModeConnectAttemptRef.current = '';
+        }
+      });
+  }, [activeDeviceId, bleStatus, connectBle, isOwner, offlineModeEnabled, setOfflineModeEnabled]);
 
   const markLocalAlertRead = useCallback(async (alertId) => {
     if (!activeDeviceId) return;
