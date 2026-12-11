@@ -446,7 +446,7 @@ void setup() {
 
   Serial.printf("[INFO] Analog-only sensor input on GPIO%d; status=%s until configured calibration limits are supplied.\n",
                 SENSOR_PIN, TURBIDITY_CALIBRATED ? "calibrated" : "uncalibrated");
-  Serial.println("[INFO] NTU remains unavailable until TURBIDITY_V_CLEAR_VOLTS is set to a measured clean-water sensor output.");
+  Serial.println("[INFO] NTU reporting is disabled until the conversion is validated with known-NTU reference solutions.");
   if (savedSsid.length()) connectWiFi();
   else Serial.println("[WIFI] Not configured. Open Settings in the app to provision Wi-Fi over BLE.");
 }

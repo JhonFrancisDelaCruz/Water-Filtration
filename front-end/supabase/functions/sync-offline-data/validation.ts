@@ -1,3 +1,5 @@
+import { NTU_REFERENCE_CALIBRATION_APPROVED } from "../_shared/ntuMeasurement.ts";
+
 export type JsonRecord = Record<string, unknown>;
 
 export type ValidReading = JsonRecord & {
@@ -108,7 +110,8 @@ export function isValidReading(value: unknown): value is ValidReading {
 }
 
 export function prepareReadingForSync(reading: ValidReading): ValidReading {
-  const ntuCalibrated = reading.ntu_calibrated === true
+  const ntuCalibrated = NTU_REFERENCE_CALIBRATION_APPROVED
+    && reading.ntu_calibrated === true
     && typeof reading.ntu_value === "number"
     && typeof reading.sensor_voltage === "number";
   return {

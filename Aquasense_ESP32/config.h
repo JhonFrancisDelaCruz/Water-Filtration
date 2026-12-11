@@ -61,7 +61,7 @@
 
 // Enable only after validating the NTU curve with known reference solutions.
 #ifndef TURBIDITY_NTU_CALIBRATED
-  #define TURBIDITY_NTU_CALIBRATED 1
+  #define TURBIDITY_NTU_CALIBRATED 0
 #endif
 
 #if TURBIDITY_NTU_CALIBRATED != 0 && TURBIDITY_NTU_CALIBRATED != 1

@@ -44,12 +44,26 @@ Deno.test('cloud reading cache deduplicates records and preserves pending local 
       water_status: 'Uncalibrated',
       created_at: '2026-01-01T00:03:00Z',
     },
+    {
+      id: 12,
+      device_id: deviceId,
+      device_reading_id: 'reading-unapproved-ntu',
+      data_source: 'physical_sensor',
+      turbidity_value: null,
+      sensor_voltage: 3.72,
+      ntu_value: 125.4,
+      ntu_calibrated: true,
+      water_status: 'Uncalibrated',
+      created_at: '2026-01-01T00:04:00Z',
+    },
   ], deviceId);
 
-  assert(merged.length === 3, 'existing cache rows should be updated and readings without ADC should be cached');
+  assert(merged.length === 4, 'existing cache rows should be updated and readings without ADC should be cached');
   assert(merged.find((row) => row.device_reading_id === 'reading-pending')?.synced === false, 'a pending local upload must not be overwritten by a cloud cache write');
   assert(merged.find((row) => row.device_reading_id === 'reading-cached')?.turbidity_value === 1900, 'a synced cloud row should refresh in the cache');
   assert(merged.find((row) => row.device_reading_id === 'reading-no-adc')?.turbidity_value === null, 'the cache must preserve absent ADC as null');
+  const unapprovedNtu = merged.find((row) => row.device_reading_id === 'reading-unapproved-ntu');
+  assert(unapprovedNtu?.ntu_value === null && unapprovedNtu.ntu_calibrated === false, 'unapproved NTU claims must not be cached as calibrated measurements');
   assert(merged.every((row) => row.turbidity_value === null || row.turbidity_value <= 4095), 'invalid sensor values must not enter the cache');
 });
 

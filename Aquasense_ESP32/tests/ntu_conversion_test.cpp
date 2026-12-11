@@ -7,6 +7,10 @@
 #include "../sensor_voltage.h"
 
 int main() {
+  static_assert(
+    TURBIDITY_NTU_CALIBRATED == 0,
+    "NTU reporting must remain disabled until reference-solution calibration is validated.");
+
   assert(calculateNTU(2.47f, 4.18f) == 3000.0f);
   assert(calculateNTU(2.50f, 4.18f) == 3000.0f);
   assert(std::fabs(calculateNTU(3.50f, 4.18f) - 1978.0f) < 0.5f);

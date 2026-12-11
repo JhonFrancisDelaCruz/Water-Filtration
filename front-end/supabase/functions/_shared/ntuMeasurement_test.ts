@@ -18,11 +18,11 @@ Deno.test("uncalibrated and legacy formula values remain unavailable", () => {
   );
 });
 
-Deno.test("accepts explicitly calibrated bounded NTU and voltage without recalculating them", () => {
+Deno.test("keeps claimed NTU unavailable until reference calibration is approved", () => {
   const result = parseNtuMeasurement(125.4, 3.78, true);
-  assert(result?.ntuValue === 125.4, "firmware NTU must be stored as received");
+  assert(result?.ntuValue === null, "client-reported NTU must remain unavailable without approved calibration");
   assert(result?.sensorVoltage === 3.78, "firmware voltage must be stored as received");
-  assert(result?.ntuCalibrated === true, "firmware calibration provenance must be stored");
+  assert(result?.ntuCalibrated === false, "client calibration claims must not establish calibration provenance");
 });
 
 Deno.test("rejects malformed calibrated measurements and invalid voltage", () => {

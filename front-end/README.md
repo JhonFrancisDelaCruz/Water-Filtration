@@ -1,6 +1,11 @@
-# Welcome to your Expo app 👋
+# AquaSense mobile app
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+This Expo app monitors device-scoped sensor readings, offline history, and filtration cycles.
+See the [AquaSense setup and deployment runbook](../AQUASENSE_SETUP.md) for provisioning,
+firmware, calibration limitations, and deployment checks. NTU remains unavailable until
+the conversion is validated against known reference solutions.
+
+This app uses [Expo](https://expo.dev).
 
 ## Get started
 

@@ -1,5 +1,6 @@
 export const MAX_SENSOR_NTU = 3000;
 export const MAX_SENSOR_VOLTAGE = 5;
+export const NTU_REFERENCE_CALIBRATION_APPROVED = false;
 
 function parseFiniteValue(value) {
   if (
@@ -18,7 +19,8 @@ export function normalizeNtuValue(value) {
 
 export function normalizeCalibratedNtuValue(reading) {
   if (
-    reading?.ntu_calibrated !== true
+    !NTU_REFERENCE_CALIBRATION_APPROVED
+    || reading?.ntu_calibrated !== true
     || normalizeSensorVoltage(reading?.sensor_voltage) === null
   ) return null;
   return normalizeNtuValue(reading?.ntu_value);

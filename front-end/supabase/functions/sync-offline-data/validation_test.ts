@@ -39,7 +39,7 @@ Deno.test("malformed reading is isolated from valid records in the same batch", 
   assert(results[1].reason === "invalid_reading", "bad ADC value should be rejected independently");
 });
 
-Deno.test("offline sync strips legacy ADC and uncalibrated NTU values", () => {
+Deno.test("offline sync strips legacy ADC and unapproved NTU values", () => {
   const withNtu = {
     ...reading(readingId),
     sensor_voltage: 3.78,
@@ -61,7 +61,10 @@ Deno.test("offline sync strips legacy ADC and uncalibrated NTU values", () => {
   assert(preparedUncalibrated.ntu_value === null, "formula-derived NTU without calibration provenance must be discarded");
   const preparedCalibrated = prepareReadingForSync(withNtu);
   assert(preparedCalibrated.turbidity_value === null, "calibrated NTU sync must still omit ADC");
-  assert(preparedCalibrated.ntu_value === 125.4 && preparedCalibrated.ntu_calibrated === true, "valid calibrated NTU must be preserved");
+  assert(
+    preparedCalibrated.ntu_value === null && preparedCalibrated.ntu_calibrated === false,
+    "client-reported calibration must not enable offline NTU storage",
+  );
   assert(preparedCalibrated.clarity_percentage === 72.5, "separate clarity data must be preserved");
   assert(!isValidReading({ ...withNtu, ntu_value: 3001 }), "NTU above range must be rejected");
   assert(!isValidReading({ ...withNtu, clarity_percentage: 101 }), "clarity above range must be rejected");

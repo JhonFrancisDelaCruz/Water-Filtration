@@ -1,5 +1,6 @@
 import { filterDeviceRecords, requireDeviceId } from './deviceScope.js';
 import {
+  NTU_REFERENCE_CALIBRATION_APPROVED,
   normalizeClarityPercentage,
   normalizeNtuValue,
   normalizeSensorVoltage,
@@ -34,7 +35,8 @@ export function mergeCachedReadings(existingRows, incomingRows, deviceId) {
     const reportedNtu = reading.ntu_value === null || reading.ntu_value === undefined
       ? null
       : normalizeNtuValue(reading.ntu_value);
-    const ntuCalibrated = reading.ntu_calibrated === true
+    const ntuCalibrated = NTU_REFERENCE_CALIBRATION_APPROVED
+      && reading.ntu_calibrated === true
       && reportedNtu !== null
       && sensorVoltage !== null;
     const clarityPercentage = reading.clarity_percentage === null || reading.clarity_percentage === undefined

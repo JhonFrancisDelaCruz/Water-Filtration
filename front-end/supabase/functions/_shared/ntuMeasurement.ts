@@ -8,6 +8,8 @@ export type ClarityMeasurement = {
   clarityPercentage: number | null;
 };
 
+export const NTU_REFERENCE_CALIBRATION_APPROVED = false;
+
 function isValidNumber(value: unknown, min: number, max: number): value is number {
   return typeof value === "number"
     && Number.isFinite(value)
@@ -40,6 +42,13 @@ export function parseNtuMeasurement(
   }
 
   if (!isValidNumber(ntu, 0, 3000) || voltageValue === null) return null;
+  if (!NTU_REFERENCE_CALIBRATION_APPROVED) {
+    return {
+      sensorVoltage: voltageValue,
+      ntuValue: null,
+      ntuCalibrated: false,
+    };
+  }
   return {
     sensorVoltage: voltageValue,
     ntuValue: ntu,

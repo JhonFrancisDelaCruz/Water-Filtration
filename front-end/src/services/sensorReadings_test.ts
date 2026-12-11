@@ -154,6 +154,6 @@ Deno.test("readings without legacy ADC remain visible while uncalibrated NTU sta
   assert(selectRepresentativeNtuReadings([uncalibrated]).length === 0, "uncalibrated values must be excluded from NTU graphs");
 
   const calibrated = { ...uncalibrated, ntu_calibrated: true };
-  assert(normalizeCalibratedNtuValue(calibrated) === 125, "explicitly calibrated NTU should remain available");
-  assert(selectRepresentativeNtuReadings([calibrated]).length === 1, "calibrated values should remain graphable");
+  assert(normalizeCalibratedNtuValue(calibrated) === null, "client calibration claims remain unavailable without approved reference solutions");
+  assert(selectRepresentativeNtuReadings([calibrated]).length === 0, "unapproved NTU values must remain out of graphs");
 });

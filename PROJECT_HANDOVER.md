@@ -2,6 +2,10 @@
 
 Last updated: 2026-12-08
 
+## Current-state notice
+
+The dated notes below are historical and do not describe the current checkout in several places. The current repository checkout is `main` at `4ed582d`; the configured Supabase database connection was unavailable during the current audit, so no remote schema or migration-history claims are independently verified. No production migration, Edge Function deployment, firmware flash, or data cleanup was performed. Use the source tree and `AQUASENSE_SETUP.md` for current behavior; NTU reporting is disabled until known-reference calibration is validated.
+
 ## Recovery snapshot
 
 A non-destructive source snapshot and tracked Git patch backup are stored in:
