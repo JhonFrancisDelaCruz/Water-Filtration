@@ -1,4 +1,3 @@
-import { NTU_REFERENCE_CALIBRATION_APPROVED } from "../_shared/ntuMeasurement.ts";
 
 export type JsonRecord = Record<string, unknown>;
 
@@ -74,50 +73,32 @@ export function isValidReading(value: unknown): value is ValidReading {
   }
 
   const turbidityValue = value.turbidity_value;
-  const sensorVoltage = value.sensor_voltage;
   const ntuValue = value.ntu_value;
-  const ntuCalibrated = value.ntu_calibrated;
   const clarityPercentage = value.clarity_percentage;
-  const validAdc = typeof turbidityValue === "number"
+  const validNtu = typeof ntuValue === "number"
+    && Number.isFinite(ntuValue)
+    && ntuValue >= 0
+    && ntuValue <= 3000;
+  const validCompatibilityValue = typeof turbidityValue === "number"
     && Number.isInteger(turbidityValue)
     && turbidityValue >= 0
-    && turbidityValue <= 4095;
-  const validVoltage = sensorVoltage === undefined || sensorVoltage === null
-    || (typeof sensorVoltage === "number"
-      && Number.isFinite(sensorVoltage)
-      && sensorVoltage >= 0
-      && sensorVoltage <= 5);
-  const validNtu = ntuValue === undefined || ntuValue === null
-    || (typeof ntuValue === "number"
-      && Number.isFinite(ntuValue)
-      && ntuValue >= 0
-      && ntuValue <= 3000);
-  const validCalibrationFlag = ntuCalibrated === undefined
-    || typeof ntuCalibrated === "boolean";
+    && turbidityValue <= 3000;
   const validClarity = clarityPercentage === undefined || clarityPercentage === null
     || (typeof clarityPercentage === "number"
       && Number.isFinite(clarityPercentage)
       && clarityPercentage >= 0
       && clarityPercentage <= 100);
-  return validAdc
-    && validVoltage
-    && validNtu
-    && validCalibrationFlag
-    && validClarity
-    && !(ntuCalibrated === true
-      && (typeof ntuValue !== "number" || typeof sensorVoltage !== "number"));
+  return validNtu && validCompatibilityValue && validClarity;
 }
 
 export function prepareReadingForSync(reading: ValidReading): ValidReading {
-  const ntuCalibrated = NTU_REFERENCE_CALIBRATION_APPROVED
-    && reading.ntu_calibrated === true
-    && typeof reading.ntu_value === "number"
-    && typeof reading.sensor_voltage === "number";
+  const ntu = Number(reading.ntu_value);
   return {
     ...reading,
-    turbidity_value: reading.turbidity_value,
-    ntu_value: ntuCalibrated ? reading.ntu_value : null,
-    ntu_calibrated: ntuCalibrated,
+    turbidity_value: Math.round(ntu),
+    sensor_voltage: null,
+    ntu_value: ntu,
+    ntu_calibrated: true,
     clarity_percentage: reading.clarity_percentage ?? null,
   };
 }
