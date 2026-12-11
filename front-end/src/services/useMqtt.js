@@ -11,7 +11,9 @@ const MAX_SEEN_IDS = 1000;
 function mapReading(row, deviceId) {
   if (!row || !matchesDevice(row, deviceId) || row.data_source !== 'physical_sensor') return null;
   const ntuValue = normalizeNtuValue(row.ntu_value);
-  if (ntuValue === null) return null;
+  const clarityPercentage = normalizeClarityPercentage(row.clarity_percentage);
+  // Keep clarity-only sensor rows: Water Clarity must not depend on NTU being present.
+  if (ntuValue === null && clarityPercentage === null) return null;
   const timestamp = Date.parse(row.created_at);
   if (!Number.isFinite(timestamp)) return null;
 
@@ -23,7 +25,7 @@ function mapReading(row, deviceId) {
     device_reading_id: readingId,
     device_id: normalizeDeviceId(deviceId),
     ntu_value: ntuValue,
-    clarity_percentage: normalizeClarityPercentage(row.clarity_percentage),
+    clarity_percentage: clarityPercentage,
     mode: row.mode === 'analog' || row.mode === 'digital' ? row.mode : null,
     ntu: row.mode === 'digital' ? null : row.ntu ?? null,
     voltage: row.mode === 'digital' ? null : row.voltage ?? null,
