@@ -1,37 +1,10 @@
 export type NtuMeasurement = {
-  sensorVoltage: number | null;
-  ntuValue: number | null;
-  ntuCalibrated: boolean;
+  ntuValue: number;
 };
 
 export type ClarityMeasurement = {
   clarityPercentage: number | null;
 };
-
-export const NTU_REFERENCE_CALIBRATION_APPROVED = false;
-
-export function parseTurbidityAdc(
-  turbidityValue: unknown,
-  rawAdc: unknown,
-): number | null {
-  const hasTurbidityValue = turbidityValue !== undefined && turbidityValue !== null;
-  const hasRawAdc = rawAdc !== undefined && rawAdc !== null;
-  if (
-    hasTurbidityValue
-    && hasRawAdc
-    && turbidityValue !== rawAdc
-  ) {
-    return null;
-  }
-
-  const value = hasTurbidityValue ? turbidityValue : rawAdc;
-  return typeof value === "number"
-      && Number.isInteger(value)
-      && value >= 0
-      && value <= 4095
-    ? value
-    : null;
-}
 
 function isValidNumber(value: unknown, min: number, max: number): value is number {
   return typeof value === "number"
@@ -40,43 +13,10 @@ function isValidNumber(value: unknown, min: number, max: number): value is numbe
     && value <= max;
 }
 
-export function parseNtuMeasurement(
-  ntu: unknown,
-  sensorVoltage: unknown,
-  ntuCalibrated: unknown,
-): NtuMeasurement | null {
-  const voltageValue = sensorVoltage === undefined || sensorVoltage === null
-    ? null
-    : sensorVoltage;
-
-  if (
-    (ntuCalibrated !== undefined && typeof ntuCalibrated !== "boolean")
-    || !(voltageValue === null || isValidNumber(voltageValue, 0, 5))
-  ) {
-    return null;
-  }
-
-  if (ntuCalibrated !== true) {
-    return {
-      sensorVoltage: voltageValue,
-      ntuValue: null,
-      ntuCalibrated: false,
-    };
-  }
-
-  if (!isValidNumber(ntu, 0, 3000) || voltageValue === null) return null;
-  if (!NTU_REFERENCE_CALIBRATION_APPROVED) {
-    return {
-      sensorVoltage: voltageValue,
-      ntuValue: null,
-      ntuCalibrated: false,
-    };
-  }
-  return {
-    sensorVoltage: voltageValue,
-    ntuValue: ntu,
-    ntuCalibrated: true,
-  };
+// Accept the numeric value calculated by firmware. Never recalculate NTU here.
+export function parseNtuMeasurement(ntu: unknown): NtuMeasurement | null {
+  if (!isValidNumber(ntu, 0, 3000)) return null;
+  return { ntuValue: ntu };
 }
 
 export function parseClarityMeasurement(
