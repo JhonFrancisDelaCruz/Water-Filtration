@@ -4,10 +4,12 @@ import Icon from './Icon';
 import StatusPill from './StatusPill';
 import { getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
+import { useMqtt } from '../services/useMqtt';
 
 export default function ConnectionBanner() {
   const { dark } = useTheme();
   const palette = getColors(dark);
+  const { status: mqttStatus } = useMqtt();
   const {
     connectionMode,
     offlineModeEnabled,
@@ -30,13 +32,14 @@ export default function ConnectionBanner() {
       ? palette.danger
       : palette.neutralText;
 
+  const cloudConnected = connectionMode === 'wifi_online' || mqttStatus === 'connected';
   const modeLabel = offlineModeEnabled && connectionMode !== 'bluetooth_offline'
-    ? 'Offline Mode · Cached Data'
+    ? 'Offline Mode · Connecting to ESP32'
     : connectionMode === 'bluetooth_offline'
-    ? 'Offline Mode · ESP32 BLE'
-    : connectionMode === 'wifi_online'
-      ? (wifiOnline ? 'Online Mode · Wi-Fi / Cloud' : 'Cloud Ready · ESP32 Idle')
-      : 'Offline Mode · No Active Link';
+      ? 'Offline Mode · ESP32 BLE'
+      : cloudConnected
+        ? 'Online Mode · Wi-Fi / Cloud'
+        : 'Waiting for Connection';
 
   if (!activeDeviceId) return null;
 
@@ -55,12 +58,12 @@ export default function ConnectionBanner() {
             <Text style={[styles.modeTitle, { color: palette.textStrong }]}>{modeLabel}</Text>
             <Text style={[styles.modeSub, { color: palette.mutedText }]}>
               {offlineModeEnabled && connectionMode !== 'bluetooth_offline'
-                ? 'Showing locally cached sensor and cycle data'
+                ? 'Waiting for a Bluetooth connection; saved local data remains available'
                 : connectionMode === 'bluetooth_offline'
-                ? 'Receiving live turbidity directly via BLE'
-                : connectionMode === 'wifi_online'
-                  ? 'Monitoring via Wi-Fi, MQTT & Supabase'
-                  : 'BLE communication is managed automatically when available'}
+                  ? 'Receiving live turbidity directly via BLE'
+                  : cloudConnected
+                    ? 'Monitoring via Wi-Fi, MQTT & Supabase'
+                    : 'Cloud connection is not confirmed yet; waiting for the network'}
             </Text>
           </View>
         </View>
