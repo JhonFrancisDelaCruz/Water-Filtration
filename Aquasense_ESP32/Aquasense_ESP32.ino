@@ -2932,7 +2932,7 @@ bool enqueueReading(const String& readingId, unsigned long epoch) {
     "\",\"reading_id\":\"" + readingId + "\",\"timestamp\":\"" + String(stamp) +
     "\",\"recorded_at\":\"" + String(stamp) +
     "\",\"valid\":true,\"mode\":\"analog\",\"ntu_value\":" + String(latestNtu, 2) +
-    ",\"water_status\":\"" + classifyWaterQuality(latestAdc) + "\"}";
+    ",\"water_status\":\"" + classifyWaterQuality(latestFilteredSensorV) + "\"}";
 
   char path[72];
   char tempPath[76];
