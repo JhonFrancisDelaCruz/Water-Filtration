@@ -127,7 +127,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     isOwner,
     offlineModeEnabled,
     offlineModeLoading,
-    setOfflineModeEnabled,
     loading: deviceLoading,
     error: deviceSelectionError,
   } = useDevice();
@@ -1363,14 +1362,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     return 'disconnected';
   }, [effectiveBackendStatus, bleActiveForDevice, offlineModeEnabled]);
 
-  const cachedAndSnapshotReadings = useMemo(
-    () => mergeSensorReadings(scopedOfflineReadings, scopedSnapshot.readings),
-    [scopedOfflineReadings, scopedSnapshot.readings],
-  );
-  const cachedAndBleReadings = useMemo(
-    () => mergeSensorReadings(scopedOfflineReadings, scopedBleReadings),
-    [scopedOfflineReadings, scopedBleReadings],
-  );
   // Keep one merged timeline across Wi-Fi, BLE, cached, and offline readings.
   // Switching connection modes must not replace the graph's data source.
   const activeReadings = useMemo(
