@@ -96,3 +96,18 @@ Deno.test("firmware NTU works without ADC, voltage, or app calibration metadata"
   assert(selectRepresentativeNtuReadings([reading]).length === 1, "firmware NTU appears in graph");
   assert(!isValidSensorReading({ ...reading, ntu_value: 3001 }), "out-of-range NTU is rejected");
 });
+
+
+Deno.test("clarity-only physical sensor readings drive Water Clarity when NTU is absent", () => {
+  const clarityOnly = {
+    id: "clarity-only",
+    device_reading_id: "clarity-only",
+    data_source: "physical_sensor",
+    ntu_value: null,
+    clarity_percentage: 63.25,
+    created_at: "2026-01-01T00:01:00Z",
+  };
+  assert(isValidSensorReading(clarityOnly), "valid clarity percentage should be accepted without NTU");
+  assert(selectLatestSensorReading([clarityOnly])?.clarity_percentage === 63.25, "clarity-only row should drive the latest sensor reading");
+  assert(!isValidSensorReading({ ...clarityOnly, clarity_percentage: 101 }), "out-of-range clarity should be rejected when NTU is absent");
+});
