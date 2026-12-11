@@ -13,7 +13,7 @@ import { calculateSignalScale } from '../services/sensorGraphScale';
 const HEIGHT = 220;
 const PAD = { left: 44, right: 12, top: 20, bottom: 34 };
 const SIGNAL_MIN = 0;
-const SIGNAL_MAX = 4095;
+const SIGNAL_MAX = 3000;
 const POINT_SPACING = 40;
 const LATEST_EDGE_THRESHOLD = 20;
 const TIME_ZONE = 'Asia/Manila';
@@ -39,7 +39,7 @@ function pointKey(point) {
 
 export default function TurbidityChart({
   data = [],
-  unit = 'Signal',
+  unit = 'NTU',
   minValue = SIGNAL_MIN,
   maxValue = SIGNAL_MAX,
   maxGapMs = 0,
