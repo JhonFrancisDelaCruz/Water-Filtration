@@ -9,7 +9,7 @@ This app uses [Expo](https://expo.dev).
 
 ## Sensor data display
 
-The Home and Monitoring trend charts plot the physical sensor's raw 12-bit signal (stored in the legacy sensor_readings.turbidity_value column) and label it generically as Signal. The y-axis uses an adaptive range with a 400-count minimum window and expands when the readings move. This signal is not NTU. The separate NTU measurement remains unavailable until the sensor conversion is validated against known reference solutions; never convert historical ADC values into NTU.
+The ESP32 firmware calculates the NTU value locally from its internal ADC and voltage samples. MQTT, BLE, offline storage, Supabase, charts, and history use only that numeric firmware-produced NTU value. ADC, voltage, and clarity-percentage fields are not transmitted or stored. The app never recalculates NTU..
 
 ## Get started
 
