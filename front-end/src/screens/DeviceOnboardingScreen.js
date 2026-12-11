@@ -21,7 +21,6 @@ import { useDevice } from '../services/deviceContext';
 import { normalizeDeviceId } from '../services/deviceScope';
 import { parseDeviceQrClaimPayload } from '../services/deviceQr';
 import {
-  authorizeBleAdminSession,
   BLE_ADMIN_CHALLENGE,
   BLE_DEVICE_ID,
   connectDevice,
@@ -316,10 +315,9 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
       if (!assignedDevice) {
         throw new Error('The server confirmed registration, but the device list could not be refreshed.');
       }
-      await authorizeBleAdminSession(claimResult.deviceId);
-    } catch (authorizationError) {
+    } catch (refreshError) {
       setClaimWarning(
-        `Device registration succeeded, but secure BLE controls could not be refreshed: ${authorizationError?.message || 'authorization error'}`,
+        `Registration succeeded, but the device list could not be refreshed: ${refreshError?.message || 'refresh error'}`,
       );
     }
   };
@@ -344,9 +342,10 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
       await connectDevice(() => cancelledRef.current, bleDevice.id);
       if (cancelledRef.current) throw new Error('Connection was cancelled.');
 
-      const reportedDeviceId = normalizeDeviceId(await readBleCharacteristic(BLE_DEVICE_ID));
-      if (!reportedDeviceId) throw new Error('The ESP32 returned an invalid device identity.');
-      const verifiedDeviceId = await verifyBleDeviceIdentity(reportedDeviceId);
+      const verifiedDeviceId = expectedDeviceId
+        ? await verifyBleDeviceIdentity(expectedDeviceId)
+        : normalizeDeviceId(await readBleCharacteristic(BLE_DEVICE_ID));
+      if (!verifiedDeviceId) throw new Error('The ESP32 returned an invalid device identity.');
       if (expectedDeviceId && verifiedDeviceId !== expectedDeviceId) {
         throw new Error('The connected ESP32 does not match the selected Device ID.');
       }
@@ -417,8 +416,7 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
     try {
       if (isBleConnected()) await disconnectDevice();
       await connectDevice(() => cancelledRef.current, selectedBleDevice.id);
-      const reportedDeviceId = normalizeDeviceId(await readBleCharacteristic(BLE_DEVICE_ID));
-      const verifiedDeviceId = await verifyBleDeviceIdentity(reportedDeviceId);
+      const verifiedDeviceId = await verifyBleDeviceIdentity(deviceId);
       if (verifiedDeviceId !== deviceId ||
           (expectedDeviceId && verifiedDeviceId !== expectedDeviceId)) {
         throw new Error('The connected device identity changed. Verify the device label again.');
