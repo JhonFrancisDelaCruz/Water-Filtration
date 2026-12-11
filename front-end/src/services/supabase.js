@@ -14,7 +14,7 @@ const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
 const LEGACY_READING_COLUMNS =
   'id, device_reading_id, device_id, water_status, created_at, data_source';
 const CURRENT_READING_COLUMNS =
-  'id, device_reading_id, device_id, ntu_value, ntu_calibrated, water_status, created_at, data_source';
+  'id, device_reading_id, device_id, ntu_value, water_status, created_at, data_source';
 let warnedMissingNtuSchema = false;
 
 const webSessionStorage = {
@@ -138,7 +138,7 @@ export async function getReadings({ deviceId, from, to, maxRows = 5000 } = {}) {
     const { data, error, usedLegacySchema } = await querySensorReadings((includeCurrentColumns) => {
       let query = supabase.from('sensor_readings')
         .select(includeCurrentColumns
-          ? 'id, device_id, ntu_value, ntu_calibrated, water_status, created_at, data_source'
+          ? 'id, device_id, ntu_value, water_status, created_at, data_source'
           : LEGACY_READING_COLUMNS)
         .eq('device_id', scopedDeviceId)
         .eq('data_source', 'physical_sensor')
@@ -168,7 +168,7 @@ export async function getReadingsPage({ deviceId, from, to, page = 0, pageSize =
   const { data, count, error } = await querySensorReadings((includeCurrentColumns) => {
     let query = supabase.from('sensor_readings')
       .select(includeCurrentColumns
-        ? 'id, device_id, ntu_value, ntu_calibrated, water_status, created_at, data_source'
+        ? 'id, device_id, ntu_value, water_status, created_at, data_source'
         : LEGACY_READING_COLUMNS, { count: 'exact' })
       .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
@@ -217,7 +217,7 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
   if (!supabase) throw new Error('Supabase is not configured.');
   if (!Number.isInteger(maxPoints) || maxPoints < 3) throw new Error('Graph point limit must be at least three.');
 
-  const columns = 'id, device_reading_id, ntu_value, ntu_calibrated, sensor_voltage, water_status, created_at';
+  const columns = 'id, device_reading_id, ntu_value, sensor_voltage, water_status, created_at';
   const buildQuery = (ascending, includeCount = false) => {
     let query = includeCount
       ? supabase.from('sensor_readings').select(columns, { count: 'exact' })
@@ -315,7 +315,7 @@ export async function getReadingAverages({ deviceId, from, to, interval = 'day' 
 
   for (let offset = 0; ; offset += pageSize) {
     let query = supabase.from('sensor_readings')
-      .select('ntu_value, ntu_calibrated, water_status, created_at')
+      .select('ntu_value, water_status, created_at')
       .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
       .eq('ntu_calibrated', true)
