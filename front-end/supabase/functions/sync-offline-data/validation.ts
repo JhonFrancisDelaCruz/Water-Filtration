@@ -103,12 +103,12 @@ export function prepareReadingForSync(reading: ValidReading): ValidReading {
   };
 }
 
-function isNullableAdc(value: unknown) {
+function isNullableNtu(value: unknown) {
   return value === null || (
     typeof value === "number"
-    && Number.isInteger(value)
+    && Number.isFinite(value)
     && value >= 0
-    && value <= 4095
+    && value <= 3000
   );
 }
 
@@ -119,8 +119,8 @@ export function isValidCycle(value: unknown): value is ValidCycle {
       || !(value.completion_operation_id === null || isUuid(value.completion_operation_id))
       || !(value.cancellation_operation_id === null || isUuid(value.cancellation_operation_id))
       || !isIsoTimestamp(value.started_at)
-      || !isNullableAdc(value.initial_turbidity)
-      || !isNullableAdc(value.final_turbidity)
+      || !isNullableNtu(value.initial_turbidity)
+      || !isNullableNtu(value.final_turbidity)
       || (value.completion_operation_id !== null
         && value.completion_operation_id === value.start_operation_id)
       || (value.cancellation_operation_id !== null
