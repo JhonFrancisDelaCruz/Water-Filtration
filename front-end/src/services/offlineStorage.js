@@ -179,6 +179,7 @@ export async function saveOfflineReading(reading) {
       device_reading_id: reading.device_reading_id,
       device_id: deviceId,
       ntu_value: ntuValue,
+      clarity_percentage: reading.clarity_percentage ?? null,
       water_status: waterStatus,
       created_at: reading.created_at,
       data_source: 'physical_sensor',
