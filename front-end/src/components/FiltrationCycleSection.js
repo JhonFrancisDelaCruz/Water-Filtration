@@ -412,7 +412,7 @@ export default function FiltrationCycleSection() {
             ? activeCycle ? 'Completing Pass…' : 'Starting Pass…'
             : activeCycle
               ? `Complete Pass ${activeCycle.cycle_number}`
-              : nextPassNumber === 1 && !readyForPass
+              : nextPassNumber === 1
                 ? 'Start Cycle'
                 : `Start Pass ${nextPassNumber}`}
         loading={visibleBusy}
