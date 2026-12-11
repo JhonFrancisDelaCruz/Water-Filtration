@@ -327,7 +327,7 @@ export async function connectDevice(isCancelled = () => false, targetDeviceId = 
     if (found) {
       console.log(`[BLE] Reusing recent discovery: ${found.name} (${found.id})`);
     } else {
-      const found = await new Promise((resolve, reject) => {
+      found = await new Promise((resolve, reject) => {
         let done = false;
         const cleanup = () => {
           clearTimeout(timeout);
@@ -366,6 +366,7 @@ export async function connectDevice(isCancelled = () => false, targetDeviceId = 
             (device) => {
               // BLE scan callbacks can occasionally deliver a null/empty result on Android.
               // Ignore malformed callbacks instead of dereferencing device.id.
+              if (done || !device?.id) return;
               if (done || !device?.id) return;
               if (targetDeviceId ? device.id === targetDeviceId : matchesAquaSenseDevice(device)) {
                 done = true;
