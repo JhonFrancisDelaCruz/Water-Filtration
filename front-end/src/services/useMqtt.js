@@ -25,7 +25,6 @@ function mapReading(row, deviceId) {
     id: `realtime:${readingId}`,
     device_reading_id: readingId,
     device_id: normalizeDeviceId(deviceId),
-    turbidity_value: ntuValue,
     sensor_voltage: null,
     ntu_value: ntuValue,
     ntu_calibrated: true,
