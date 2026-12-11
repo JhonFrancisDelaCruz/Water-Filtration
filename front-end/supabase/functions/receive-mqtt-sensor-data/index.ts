@@ -37,13 +37,18 @@ Deno.serve(async (request) => {
     return respond({ error: "Method not allowed" }, 405);
   }
 
-  if (
-    !expectedHookSecret ||
-    !equalSecret(
-      request.headers.get("x-emqx-webhook-secret") || "",
-      expectedHookSecret,
-    )
-  ) {
+  if (!expectedHookSecret) {
+    console.error("[MQTT] Webhook rejected: EMQX_WEBHOOK_SECRET is not configured in Edge Function secrets.");
+    return respond({ error: "Unauthorized webhook" }, 401);
+  }
+
+  const providedHookSecret = request.headers.get("x-emqx-webhook-secret") || "";
+  if (!providedHookSecret) {
+    console.error("[MQTT] Webhook rejected: x-emqx-webhook-secret header is missing.");
+    return respond({ error: "Unauthorized webhook" }, 401);
+  }
+  if (!equalSecret(providedHookSecret, expectedHookSecret)) {
+    console.error("[MQTT] Webhook rejected: shared secret does not match.");
     return respond({ error: "Unauthorized webhook" }, 401);
   }
 
@@ -131,6 +136,7 @@ Deno.serve(async (request) => {
       device,
     );
     if (!identity.deviceId) {
+      console.error("[MQTT] Device identity rejected:", identity.error || "MQTT identity rejected");
       return respond(
         { error: identity.error || "MQTT identity rejected" },
         401,
