@@ -660,7 +660,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       : parsed.waterStatus === 'Uncalibrated' && normalizeCalibratedNtuValue({
         ntu_value: parsed.ntuValue,
         ntu_calibrated: parsed.ntuCalibrated,
-        clarity_percentage: parsed.clarityPercentage,
       }) === null
         ? 'uncalibrated'
         : 'valid';
