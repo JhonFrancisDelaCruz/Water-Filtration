@@ -7,6 +7,10 @@ the conversion is validated against known reference solutions.
 
 This app uses [Expo](https://expo.dev).
 
+## Sensor data display
+
+The Home and Monitoring trend charts plot the physical sensor's raw 12-bit signal (stored in the legacy sensor_readings.turbidity_value column) and label it generically as Signal. The y-axis uses an adaptive range with a 400-count minimum window and expands when the readings move. This signal is not NTU. The separate NTU measurement remains unavailable until the sensor conversion is validated against known reference solutions; never convert historical ADC values into NTU.
+
 ## Get started
 
 1. Install dependencies
