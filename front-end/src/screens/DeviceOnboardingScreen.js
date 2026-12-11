@@ -69,10 +69,6 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
   const [selectedBleDevice, setSelectedBleDevice] = useState(null);
   const [deviceId, setDeviceId] = useState('');
   const [deviceName, setDeviceName] = useState('');
-  const [qrDeviceId, setQrDeviceId] = useState('');
-  const [qrPayload, setQrPayload] = useState('');
-  const [qrIssueBusy, setQrIssueBusy] = useState(false);
-  const [qrIssueError, setQrIssueError] = useState('');
   const [expectedDeviceId, setExpectedDeviceId] = useState('');
   const [cameraScanHandled, setCameraScanHandled] = useState(false);
   const [registered, setRegistered] = useState(null);
@@ -138,58 +134,6 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
     }
     if (!sessionUser.email_confirmed_at) {
       throw new Error('Verify your email before claiming an AquaSense device.');
-    }
-  };
-
-  const issueQrClaimCredential = async () => {
-    if (qrIssueBusy) return;
-    const normalizedId = normalizeDeviceId(qrDeviceId.trim());
-    if (!normalizedId || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(normalizedId)) {
-      setQrIssueError('Enter the actual ESP32 device UUID from Supabase.');
-      return;
-    }
-    if (!supabase || !user?.id || isOffline) {
-      setQrIssueError('Sign in to AquaSense and connect to the internet first.');
-      return;
-    }
-
-    setQrIssueBusy(true);
-    setQrIssueError('');
-    setQrPayload('');
-    try {
-      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-      if (sessionError) throw sessionError;
-      let currentSession = sessionData?.session;
-      if (!currentSession?.access_token) {
-        const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession();
-        if (refreshError) throw refreshError;
-        currentSession = refreshed?.session;
-      }
-      if (!currentSession?.access_token || currentSession.user?.id !== user.id) {
-        throw new Error('Your AquaSense login session expired. Sign out and sign in again.');
-      }
-      if (!currentSession.user?.email_confirmed_at) {
-        throw new Error('Verify your email before generating a QR claim credential.');
-      }
-
-      const { data, error: invokeError } = await supabase.functions.invoke('enroll-device', {
-        body: { action: 'issue_qr_claim', device_id: normalizedId },
-        headers: { Authorization: `Bearer ${currentSession.access_token}` },
-      });
-      if (invokeError) {
-        const serverMessage = data?.error;
-        throw new Error(serverMessage || invokeError.message || 'QR claim credential request failed.');
-      }
-      if (data?.error) throw new Error(data.error);
-      if (typeof data?.qr_payload !== 'string' ||
-          !/^aquasense:\/\/device\/v1\/[0-9a-f-]+\?claim=[0-9a-f]{64}$/i.test(data.qr_payload)) {
-        throw new Error('The server returned an invalid QR payload. No QR credential was displayed.');
-      }
-      setQrPayload(data.qr_payload);
-    } catch (issueError) {
-      setQrIssueError(issueError?.message || 'QR claim credential could not be generated.');
-    } finally {
-      setQrIssueBusy(false);
     }
   };
 
@@ -638,7 +582,7 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
             <Card style={styles.pad}>
               <Text style={[styles.sectionTitle, { color: palette.textStrong }]}>Choose a registration method</Text>
               <Text style={[styles.note, { color: palette.mutedText }]}>
-                QR registration uses a secure one-time claim credential and does not require Bluetooth.
+                Scan the secure QR label supplied with your AquaSense device, or register it using Bluetooth.
               </Text>
               <Button
                 title="Scan QR Code"
@@ -650,41 +594,6 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
                 }}
                 style={styles.primaryAction}
               />
-              <Text style={[styles.note, { color: palette.mutedText, marginTop: 16 }]}>
-                Trusted setup: generate a secure QR credential for an existing unowned device. This requires enrollment-operator access.
-              </Text>
-              <TextInput
-                value={qrDeviceId}
-                onChangeText={(value) => {
-                  setQrDeviceId(value);
-                  setQrPayload('');
-                  setQrIssueError('');
-                }}
-                placeholder="Existing device UUID"
-                placeholderTextColor={palette.mutedText}
-                autoCapitalize="none"
-                autoCorrect={false}
-                editable={!qrIssueBusy}
-                style={[styles.input, { color: palette.textStrong, borderColor: palette.border, backgroundColor: palette.card }]}
-                accessibilityLabel="Existing device UUID for QR generation"
-              />
-              <Button
-                title={qrIssueBusy ? 'Generating secure QR…' : 'Generate QR Claim Text'}
-                loading={qrIssueBusy}
-                disabled={qrIssueBusy || !qrDeviceId.trim()}
-                onPress={() => { void issueQrClaimCredential(); }}
-                style={styles.primaryAction}
-              />
-              {qrIssueError ? (
-                <Text accessibilityRole="alert" style={[styles.errorText, { color: palette.danger }]}>{qrIssueError}</Text>
-              ) : null}
-              {qrPayload ? (
-                <View style={[styles.instructions, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-                  <Text selectable style={[styles.note, { color: palette.textStrong, flex: 1, marginTop: 0 }]}>
-                    {qrPayload}
-                  </Text>
-                </View>
-              ) : null}
               <Button
                 title="Register Using Bluetooth"
                 icon="bluetooth"
