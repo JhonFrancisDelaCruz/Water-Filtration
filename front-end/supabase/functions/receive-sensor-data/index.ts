@@ -150,7 +150,7 @@ Deno.serve(async (req) => {
         data_source: "physical_sensor",
         device_id: deviceId,
         // Compatibility only: this column now mirrors rounded firmware NTU, never ADC.
-        turbidity_value: Math.round(measurement.ntuValue),
+        turbidity_value: measurement.ntuValue,
         sensor_voltage: null,
         ntu_value: measurement.ntuValue,
         ntu_calibrated: true,
