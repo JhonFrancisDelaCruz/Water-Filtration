@@ -48,9 +48,9 @@ select ok(
     where table_schema = 'public'
       and table_name = 'sensor_readings'
       and column_name = 'turbidity_value'
-      and is_nullable = 'YES'
+      and is_nullable = 'NO'
   ),
-  'legacy ADC column is nullable for new writes'
+  'raw ADC column remains required for new writes'
 );
 
 select ok(

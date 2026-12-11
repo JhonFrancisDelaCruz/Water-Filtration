@@ -1,7 +1,6 @@
 begin;
 
 alter table public.sensor_readings
-  alter column turbidity_value drop not null,
   add column if not exists ntu_calibrated boolean not null default false,
   add column if not exists clarity_percentage numeric(5, 2);
 
@@ -45,7 +44,7 @@ grant select (sensor_voltage, ntu_value, ntu_calibrated, clarity_percentage)
   on public.sensor_readings to authenticated;
 
 comment on column public.sensor_readings.turbidity_value is
-  'Legacy raw 12-bit ADC value from older firmware; new sensor readings store NULL.';
+  'Raw 12-bit ADC value (0-4095) retained independently from voltage, NTU, and clarity.';
 comment on column public.sensor_readings.ntu_value is
   'NTU from a validated firmware calibration; new readings store NULL until calibration is available.';
 comment on column public.sensor_readings.ntu_calibrated is
@@ -69,6 +68,8 @@ declare
   v_item jsonb;
   v_id_text text;
   v_reading_id uuid;
+  v_turbidity_value_numeric numeric;
+  v_turbidity_value integer;
   v_ntu numeric;
   v_sensor_voltage numeric;
   v_clarity_percentage numeric;
@@ -115,6 +116,7 @@ begin
       if pg_catalog.jsonb_typeof(v_item->'water_status') is distinct from 'string'
          or pg_catalog.jsonb_typeof(v_item->'created_at') is distinct from 'string'
          or pg_catalog.jsonb_typeof(v_item->'ntu_calibrated') is distinct from 'boolean'
+         or pg_catalog.jsonb_typeof(v_item->'turbidity_value') is distinct from 'number'
          or (v_item ? 'sensor_voltage'
            and pg_catalog.jsonb_typeof(v_item->'sensor_voltage') not in ('number', 'null'))
          or (v_item ? 'ntu_value'
@@ -130,6 +132,16 @@ begin
       v_status := v_item->>'water_status';
       v_created_at := (v_item->>'created_at')::timestamptz;
       v_ntu_calibrated := (v_item->>'ntu_calibrated')::boolean;
+      v_turbidity_value_numeric := (v_item->>'turbidity_value')::numeric;
+      if v_turbidity_value_numeric <> trunc(v_turbidity_value_numeric)
+         or v_turbidity_value_numeric < 0
+         or v_turbidity_value_numeric > 4095 then
+        device_reading_id := v_reading_id;
+        synced := false;
+        return next;
+        continue;
+      end if;
+      v_turbidity_value := v_turbidity_value_numeric::integer;
       v_sensor_voltage := case
         when pg_catalog.jsonb_typeof(v_item->'sensor_voltage') = 'number'
           then (v_item->>'sensor_voltage')::numeric
@@ -148,6 +160,7 @@ begin
 
       if v_status not in ('Good', 'Warning', 'Poor', 'Uncalibrated')
          or v_created_at is null
+         or v_turbidity_value is null
          or (v_sensor_voltage is not null
            and (v_sensor_voltage < 0 or v_sensor_voltage > 5))
          or (v_clarity_percentage is not null
@@ -179,7 +192,7 @@ begin
         v_reading_id,
         'physical_sensor',
         p_device_id,
-        null,
+        v_turbidity_value,
         v_sensor_voltage,
         v_ntu,
         v_ntu_calibrated,
@@ -238,6 +251,7 @@ begin
           and v_existing.data_source = 'physical_sensor'
           and v_existing.water_status = v_status
           and v_existing.created_at = v_created_at
+          and v_existing.turbidity_value = v_turbidity_value
           and (
             (
               v_ntu_calibrated
@@ -248,15 +262,10 @@ begin
             )
             or (
               not v_ntu_calibrated
-              and (
-                v_existing.turbidity_value is not null
-                or (
-                  not v_existing.ntu_calibrated
-                  and v_existing.ntu_value is null
-                  and v_existing.sensor_voltage is not distinct from v_sensor_voltage
-                  and v_existing.clarity_percentage is not distinct from v_clarity_percentage
-                )
-              )
+              and not v_existing.ntu_calibrated
+              and v_existing.ntu_value is null
+              and v_existing.sensor_voltage is not distinct from v_sensor_voltage
+              and v_existing.clarity_percentage is not distinct from v_clarity_percentage
             )
           );
       end if;

@@ -39,7 +39,7 @@ Deno.test("malformed reading is isolated from valid records in the same batch", 
   assert(results[1].reason === "invalid_reading", "bad ADC value should be rejected independently");
 });
 
-Deno.test("offline sync strips legacy ADC and unapproved NTU values", () => {
+Deno.test("offline sync preserves ADC and strips unapproved NTU values", () => {
   const withNtu = {
     ...reading(readingId),
     sensor_voltage: 3.78,
@@ -51,7 +51,7 @@ Deno.test("offline sync strips legacy ADC and unapproved NTU values", () => {
   const legacy = reading(secondReadingId);
   assert(isValidReading(legacy), "legacy ADC-only queue records remain syncable");
   const preparedLegacy = prepareReadingForSync(legacy);
-  assert(preparedLegacy.turbidity_value === null, "legacy ADC must not be sent to Supabase");
+  assert(preparedLegacy.turbidity_value === 123, "the original ADC must be sent to Supabase");
   assert(preparedLegacy.ntu_value === null && preparedLegacy.ntu_calibrated === false, "legacy records must not be treated as calibrated NTU");
   const preparedUncalibrated = prepareReadingForSync({
     ...legacy,
@@ -60,7 +60,7 @@ Deno.test("offline sync strips legacy ADC and unapproved NTU values", () => {
   });
   assert(preparedUncalibrated.ntu_value === null, "formula-derived NTU without calibration provenance must be discarded");
   const preparedCalibrated = prepareReadingForSync(withNtu);
-  assert(preparedCalibrated.turbidity_value === null, "calibrated NTU sync must still omit ADC");
+  assert(preparedCalibrated.turbidity_value === 123, "calibrated metadata must not replace the original ADC");
   assert(
     preparedCalibrated.ntu_value === null && preparedCalibrated.ntu_calibrated === false,
     "client-reported calibration must not enable offline NTU storage",
@@ -70,6 +70,9 @@ Deno.test("offline sync strips legacy ADC and unapproved NTU values", () => {
   assert(!isValidReading({ ...withNtu, clarity_percentage: 101 }), "clarity above range must be rejected");
   assert(!isValidReading({ ...withNtu, sensor_voltage: 5.1 }), "sensor voltage above range must be rejected");
   assert(!isValidReading({ ...withNtu, sensor_voltage: null }), "NTU without a source voltage must be rejected");
+  assert(!isValidReading({ ...legacy, turbidity_value: null }), "a missing ADC must not be sent to a NOT NULL column");
+  assert(!isValidReading({ ...legacy, turbidity_value: 4096 }), "out-of-range ADC must be rejected");
+  assert(isValidReading({ ...legacy, turbidity_value: 0 }), "ADC zero must remain syncable");
 });
 
 Deno.test("cycle cannot reuse its start operation ID as a completion", () => {

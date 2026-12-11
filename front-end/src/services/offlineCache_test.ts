@@ -58,7 +58,7 @@ Deno.test('cloud reading cache deduplicates records and preserves pending local 
     },
   ], deviceId);
 
-  assert(merged.length === 4, 'existing cache rows should be updated and readings without ADC should be cached');
+  assert(merged.length === 4, 'existing cache rows should be updated and historical readings without ADC should be cached');
   assert(merged.find((row) => row.device_reading_id === 'reading-pending')?.synced === false, 'a pending local upload must not be overwritten by a cloud cache write');
   assert(merged.find((row) => row.device_reading_id === 'reading-cached')?.turbidity_value === 1900, 'a synced cloud row should refresh in the cache');
   assert(merged.find((row) => row.device_reading_id === 'reading-no-adc')?.turbidity_value === null, 'the cache must preserve absent ADC as null');

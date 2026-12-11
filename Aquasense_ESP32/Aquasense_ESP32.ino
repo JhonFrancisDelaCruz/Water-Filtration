@@ -583,7 +583,7 @@ void notifyBleTurbidity(bool includePersistId) {
   const int payloadLength = snprintf(
     payload,
     sizeof(payload),
-    "T2|%s|%u|%d|%lu|%s|%u|%.3f|%s|%u|%s",
+    "T2|%s|%u|%d|%lu|%s|%u|%.3f|%s|%u|%s|%d",
     turbidityBleStatusCode(),
     latestValid ? 1U : 0U,
     latestSpread,
@@ -593,7 +593,8 @@ void notifyBleTurbidity(bool includePersistId) {
     sensorVoltage,
     ntuText,
     ntuCalibrated ? 1U : 0U,
-    clarityText);
+    clarityText,
+    latestAdc);
   if (payloadLength < 0 || static_cast<size_t>(payloadLength) >= sizeof(payload)) return;
   bleTurbidity.setValue(
     reinterpret_cast<const uint8_t*>(payload),
@@ -2906,15 +2907,19 @@ bool isCompleteQueueRecord(const String& payload) {
       timestamp[10] != 'T' || timestamp[13] != ':' || timestamp[16] != ':' ||
       timestamp[19] != 'Z') return false;
 
-  const bool hasNtuField = payload.indexOf("\"ntu_value\":") >= 0
-    || payload.indexOf("\"ntu\":") >= 0;
-  const int adcKey = payload.indexOf("\"raw_adc\":");
-  if (!hasNtuField && adcKey < 0) return false;
+  const int turbidityKey = payload.indexOf("\"turbidity_value\":");
+  const int rawAdcKey = payload.indexOf("\"raw_adc\":");
+  const int adcKey = turbidityKey >= 0 ? turbidityKey : rawAdcKey;
+  if (adcKey < 0) return false;
   if (adcKey >= 0) {
-    const char* adcStart = payload.c_str() + adcKey + strlen("\"raw_adc\":");
+    const char* fieldName = turbidityKey >= 0
+      ? "\"turbidity_value\":"
+      : "\"raw_adc\":";
+    const char* adcStart = payload.c_str() + adcKey + strlen(fieldName);
     char* adcEnd = nullptr;
     const long adc = strtol(adcStart, &adcEnd, 10);
-    if (adcEnd == adcStart || *adcEnd != ',' || adc < 0 || adc > 4095) return false;
+    if (adcEnd == adcStart || (*adcEnd != ',' && *adcEnd != '}') ||
+        adc < 0 || adc > 4095) return false;
   }
 
   return payload.indexOf("\"water_status\":\"Good\"") >= 0 ||
@@ -3007,6 +3012,7 @@ bool enqueueReading(const String& readingId, unsigned long epoch) {
     "\",\"valid\":true,\"mode\":\"analog\",\"ntu_value\":" + ntuJson +
     ",\"ntu_calibrated\":" + String(ntuCalibrated ? "true" : "false") +
     ",\"clarity_percentage\":" + clarityJson +
+    ",\"turbidity_value\":" + String(latestAdc) +
     ",\"voltage\":" + String(latestSensorV, 3) +
     ",\"filtered_voltage\":" + String(latestFilteredSensorV, 3) +
     ",\"sensor_voltage\":" + String(latestFilteredSensorV, 3) +

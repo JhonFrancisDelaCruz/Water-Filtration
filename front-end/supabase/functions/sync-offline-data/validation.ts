@@ -5,7 +5,7 @@ export type JsonRecord = Record<string, unknown>;
 export type ValidReading = JsonRecord & {
   device_id: string;
   device_reading_id: string;
-  turbidity_value?: number | null;
+  turbidity_value: number;
   sensor_voltage?: number | null;
   ntu_value?: number | null;
   ntu_calibrated?: boolean;
@@ -78,11 +78,10 @@ export function isValidReading(value: unknown): value is ValidReading {
   const ntuValue = value.ntu_value;
   const ntuCalibrated = value.ntu_calibrated;
   const clarityPercentage = value.clarity_percentage;
-  const validLegacyAdc = turbidityValue === undefined || turbidityValue === null
-    || (typeof turbidityValue === "number"
-      && Number.isInteger(turbidityValue)
-      && turbidityValue >= 0
-      && turbidityValue <= 4095);
+  const validAdc = typeof turbidityValue === "number"
+    && Number.isInteger(turbidityValue)
+    && turbidityValue >= 0
+    && turbidityValue <= 4095;
   const validVoltage = sensorVoltage === undefined || sensorVoltage === null
     || (typeof sensorVoltage === "number"
       && Number.isFinite(sensorVoltage)
@@ -100,7 +99,7 @@ export function isValidReading(value: unknown): value is ValidReading {
       && Number.isFinite(clarityPercentage)
       && clarityPercentage >= 0
       && clarityPercentage <= 100);
-  return validLegacyAdc
+  return validAdc
     && validVoltage
     && validNtu
     && validCalibrationFlag
@@ -116,7 +115,7 @@ export function prepareReadingForSync(reading: ValidReading): ValidReading {
     && typeof reading.sensor_voltage === "number";
   return {
     ...reading,
-    turbidity_value: null,
+    turbidity_value: reading.turbidity_value,
     ntu_value: ntuCalibrated ? reading.ntu_value : null,
     ntu_calibrated: ntuCalibrated,
     clarity_percentage: reading.clarity_percentage ?? null,

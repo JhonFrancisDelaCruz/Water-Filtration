@@ -1,0 +1,65 @@
+warning: in the working copy of 'Aquasense_ESP32/Aquasense_ESP32.ino', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Aquasense_ESP32/config.h', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/components/BottomNav.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/components/ConnectionBanner.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/components/Row.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/constants/theme.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/screens/HomeScreen.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/screens/MonitorScreen.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/screens/WifiConfigScreen.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/services/offlineStorage.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/services/supabase.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/src/services/useAquasense.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/supabase/functions/receive-mqtt-sensor-data/index.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'front-end/supabase/functions/receive-sensor-data/index.ts', LF will be replaced by CRLF the next time Git touches it
+ Aquasense_ESP32/Aquasense_ESP32.ino                | 134 [32m++++++[m[31m--[m
+ Aquasense_ESP32/config.h                           |  42 [32m++[m[31m-[m
+ Aquasense_ESP32/ntu_conversion.h                   |  16 [32m+[m[31m-[m
+ Aquasense_ESP32/sensor_voltage.h                   |  15 [32m+[m
+ Aquasense_ESP32/tests/sensor_voltage_test.cpp      |  25 [32m+[m[31m-[m
+ front-end/src/components/BottomNav.js              |   2 [32m+[m[31m-[m
+ front-end/src/components/ConnectionBanner.js       | 100 [32m+[m[31m-----[m
+ front-end/src/components/FiltrationCycleSection.js | 376 [32m+++++++++++++[m[31m--------[m
+ front-end/src/components/NoDeviceState.js          |   2 [32m+[m[31m-[m
+ front-end/src/components/Row.js                    |   2 [32m+[m[31m-[m
+ .../src/components/SensorCalibrationSection.js     |  22 [32m+[m[31m-[m
+ front-end/src/components/ThemedDialog.js           |   2 [32m+[m[31m-[m
+ front-end/src/constants/theme.js                   |   8 [32m+[m[31m-[m
+ front-end/src/screens/AboutScreen.js               |  16 [32m+[m[31m-[m
+ front-end/src/screens/AlertsScreen.js              |   2 [32m+[m[31m-[m
+ front-end/src/screens/AuthScreen.js                |   6 [32m+[m[31m-[m
+ front-end/src/screens/DeviceOnboardingScreen.js    |   2 [32m+[m[31m-[m
+ front-end/src/screens/HistoryScreen.js             |  18 [32m+[m[31m-[m
+ front-end/src/screens/HomeScreen.js                |  58 [32m+[m[31m---[m
+ front-end/src/screens/MonitorScreen.js             | 214 [32m+[m[31m-----------[m
+ front-end/src/screens/SettingsScreen.js            |  49 [32m+[m[31m--[m
+ front-end/src/screens/StartupScreen.js             |   2 [32m+[m[31m-[m
+ front-end/src/screens/WelcomeScreen.js             |   4 [32m+[m[31m-[m
+ front-end/src/screens/WifiConfigScreen.js          |   6 [32m+[m[31m-[m
+ front-end/src/services/ntuMeasurements.js          |  15 [32m+[m
+ front-end/src/services/ntuMeasurements_test.ts     |  40 [32m+++[m
+ front-end/src/services/offlineCache.js             |  27 [32m+[m[31m-[m
+ front-end/src/services/offlineCache_test.ts        |  17 [32m+[m[31m-[m
+ front-end/src/services/offlineStorage.js           |  26 [32m+[m[31m-[m
+ front-end/src/services/sensorCalibrationMath.js    |  13 [32m+[m[31m-[m
+ .../src/services/sensorCalibrationMath_test.ts     |  28 [32m+[m[31m-[m
+ front-end/src/services/sensorReadings.js           |  22 [32m+[m[31m-[m
+ front-end/src/services/sensorReadings_test.ts      |  23 [32m++[m
+ front-end/src/services/supabase.js                 | 124 [32m+++++[m[31m--[m
+ front-end/src/services/useAquasense.js             |  82 [32m+++[m[31m--[m
+ front-end/src/services/useMqtt.js                  |  14 [32m+[m[31m-[m
+ front-end/supabase/.temp/cli-latest                |   1 [32m+[m
+ .../_shared/accessRequestAuthorization.ts          |  52 [31m---[m
+ .../_shared/accessRequestAuthorization_test.ts     |  51 [31m---[m
+ .../supabase/functions/_shared/ntuMeasurement.ts   |  45 [32m++[m[31m-[m
+ .../functions/_shared/ntuMeasurement_test.ts       |  38 [32m++[m[31m-[m
+ .../functions/receive-mqtt-sensor-data/index.ts    |  24 [32m+[m[31m-[m
+ .../functions/receive-sensor-data/index.ts         |  24 [32m+[m[31m-[m
+ .../supabase/functions/sync-offline-data/index.ts  |  45 [32m+[m[31m--[m
+ .../functions/sync-offline-data/validation.ts      |  44 [32m++[m[31m-[m
+ .../functions/sync-offline-data/validation_test.ts |  24 [32m+[m[31m-[m
+ .../202612100001_device_access_requests.sql        | 242 [31m-------------[m
+ .../202612110001_owner_only_claims_and_rls.sql     |   3 [31m-[m
+ .../migrations/202612140001_sensor_ntu_fields.sql  |   2 [32m+[m[31m-[m
+ .../supabase/tests/device_access_requests.sql      | 186 [31m----------[m
+ 50 files changed, 980 insertions(+), 1355 deletions(-)

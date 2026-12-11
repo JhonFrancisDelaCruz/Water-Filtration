@@ -69,6 +69,7 @@ import {
   saveSensorCalibrationDraft,
 } from './sensorCalibrationStorage';
 import { mergeSensorReadings } from './sensorReadings';
+import { parseBleTurbidityPayload } from './bleTurbidityPayload';
 import { getBleReconnectDelay, getBleReconnectStatus } from './bleConnectionPolicy';
 import {
   normalizeClarityPercentage,
@@ -79,92 +80,6 @@ import { getSensorAlertTransition } from './sensorAlertLifecycle';
 
 const AquasenseContext = createContext(null);
 const MAX_READINGS_IN_MEMORY = 200;
-const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function mapBleStatusCode(code) {
-  switch (code) {
-    case 'G': return { waterStatus: 'Good', fault: '' };
-    case 'W': return { waterStatus: 'Warning', fault: '' };
-    case 'P': return { waterStatus: 'Poor', fault: '' };
-    case 'U': return { waterStatus: 'Uncalibrated', fault: '' };
-    case 'C': return { waterStatus: 'Uncalibrated', fault: 'Check sensor' };
-    case 'X': return { waterStatus: 'Uncalibrated', fault: 'Unstable' };
-    case 'S': return { waterStatus: 'Uncalibrated', fault: 'Starting' };
-    default: return { waterStatus: 'Uncalibrated', fault: '' };
-  }
-}
-
-function parseBleTurbidityPayload(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  const version2 = raw.startsWith('T2|');
-  if (!version2 && !raw.startsWith('T|')) return null;
-  const parts = raw.split('|');
-  if (parts.length < (version2 ? 10 : 8)) return null;
-
-  const offset = version2 ? 0 : 1;
-  let adc = null;
-  if (!version2) {
-    const adcText = parts[1].trim();
-    if (!/^-?\d+$/.test(adcText)) return null;
-    adc = Number(adcText);
-  }
-
-  const validFlag = parts[2 + offset].trim();
-  if (validFlag !== '0' && validFlag !== '1') return null;
-
-  const spreadText = parts[3 + offset].trim();
-  if (!/^-?\d+(\.\d+)?$/.test(spreadText)) return null;
-  const spread = Number(spreadText);
-
-  const epochText = parts[4 + offset].trim();
-  const epoch = /^\d+$/.test(epochText) ? Number(epochText) : 0;
-
-  const statusInfo = mapBleStatusCode(parts[1 + offset].trim());
-  const readingId = parts[5 + offset] ? parts[5 + offset].trim() : '';
-  const persist = parts[6 + offset].trim() === '1';
-  const sensorVoltageText = parts[7 + offset]?.trim() || '';
-  const sensorVoltage = /^-?\d+(\.\d+)?$/.test(sensorVoltageText)
-    ? Number(sensorVoltageText)
-    : null;
-  const ntuText = parts[8 + offset]?.trim() || '';
-  const ntuValue = /^-?\d+(\.\d+)?$/.test(ntuText)
-    ? Number(ntuText)
-    : null;
-  const calibrationFlag = version2 ? parts[9].trim() : '0';
-  if (calibrationFlag !== '0' && calibrationFlag !== '1') return null;
-  const ntuCalibrated = calibrationFlag === '1'
-    && Number.isFinite(ntuValue)
-    && ntuValue >= 0
-    && ntuValue <= 3000
-    && Number.isFinite(sensorVoltage)
-    && sensorVoltage >= 0
-    && sensorVoltage <= 5;
-  const clarityText = version2 ? parts[10]?.trim() || '' : '';
-  const clarityValue = /^-?\d+(\.\d+)?$/.test(clarityText)
-    ? Number(clarityText)
-    : null;
-
-  const createdAt = Number.isFinite(epoch) && epoch > 1700000000
-    ? new Date(epoch * 1000).toISOString()
-    : new Date().toISOString();
-
-  return {
-    adc: Number.isInteger(adc) ? adc : null,
-    valid: validFlag === '1' && (version2 || (Number.isInteger(adc) && adc >= 0 && adc <= 4095)),
-    waterStatus: statusInfo.waterStatus,
-    fault: statusInfo.fault,
-    sensorVoltage: Number.isFinite(sensorVoltage) && sensorVoltage >= 0 && sensorVoltage <= 5
-      ? sensorVoltage
-      : null,
-    ntuValue: ntuCalibrated ? ntuValue : null,
-    ntuCalibrated,
-    clarityPercentage: normalizeClarityPercentage(clarityValue),
-    spread: Number.isFinite(spread) ? spread : 0,
-    createdAt,
-    readingId: UUID_V4_RE.test(readingId) ? readingId : '',
-    persist,
-  };
-}
 
 function parseBleCyclePayload(raw) {
   if (!raw || typeof raw !== 'string' || !raw.startsWith('C|')) return null;
@@ -770,10 +685,11 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       id: `ble:${readingId}`,
       device_reading_id: readingId,
       device_id: deviceId,
-      turbidity_value: null,
+      turbidity_value: parsed.adc,
       sensor_voltage: parsed.sensorVoltage,
       ntu_value: parsed.ntuValue,
       ntu_calibrated: parsed.ntuCalibrated,
+      clarity_percentage: parsed.clarityPercentage,
       water_status: parsed.waterStatus,
       created_at: parsed.createdAt,
       data_source: 'physical_sensor',
@@ -786,15 +702,20 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     const shouldPersist = parsed.persist || (now - lastSavedPersistMsRef.current >= 5000);
     if (shouldPersist) {
       lastSavedPersistMsRef.current = now;
-      void saveOfflineReading(row).then(() => {
-        if (!mountedRef.current) return;
-        void reloadLocalCounts();
-      }).catch((storageError) => {
-        if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
-          setSyncStatus('error');
-          setSyncError(`Could not save an offline sensor reading: ${storageError?.message || 'storage error'}`);
-        }
-      });
+      if (parsed.adc === null) {
+        setSyncStatus('error');
+        setSyncError('Raw ADC is unavailable from this firmware version; update firmware before syncing readings.');
+      } else {
+        void saveOfflineReading(row).then(() => {
+          if (!mountedRef.current) return;
+          void reloadLocalCounts();
+        }).catch((storageError) => {
+          if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
+            setSyncStatus('error');
+            setSyncError(`Could not save an offline sensor reading: ${storageError?.message || 'storage error'}`);
+          }
+        });
+      }
 
       if ((parsed.waterStatus === 'Warning' || parsed.waterStatus === 'Poor') &&
           lastAlertStatusRef.current !== parsed.waterStatus) {

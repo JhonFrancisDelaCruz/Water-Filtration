@@ -10,6 +10,29 @@ export type ClarityMeasurement = {
 
 export const NTU_REFERENCE_CALIBRATION_APPROVED = false;
 
+export function parseTurbidityAdc(
+  turbidityValue: unknown,
+  rawAdc: unknown,
+): number | null {
+  const hasTurbidityValue = turbidityValue !== undefined && turbidityValue !== null;
+  const hasRawAdc = rawAdc !== undefined && rawAdc !== null;
+  if (
+    hasTurbidityValue
+    && hasRawAdc
+    && turbidityValue !== rawAdc
+  ) {
+    return null;
+  }
+
+  const value = hasTurbidityValue ? turbidityValue : rawAdc;
+  return typeof value === "number"
+      && Number.isInteger(value)
+      && value >= 0
+      && value <= 4095
+    ? value
+    : null;
+}
+
 function isValidNumber(value: unknown, min: number, max: number): value is number {
   return typeof value === "number"
     && Number.isFinite(value)

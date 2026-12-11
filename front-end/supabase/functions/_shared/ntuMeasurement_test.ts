@@ -1,6 +1,7 @@
 import {
   parseClarityMeasurement,
   parseNtuMeasurement,
+  parseTurbidityAdc,
 } from "./ntuMeasurement.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -39,4 +40,17 @@ Deno.test("keeps relative clarity distinct and range-checked", () => {
   assert(parseClarityMeasurement(65.5)?.clarityPercentage === 65.5, "a separate clarity percentage should be preserved");
   assert(parseClarityMeasurement(null)?.clarityPercentage === null, "missing clarity must remain unavailable");
   assert(parseClarityMeasurement(101) === null, "clarity above 100 percent must be rejected");
+});
+
+Deno.test("accepts only matching integer ADC values in the 12-bit range", () => {
+  assert(parseTurbidityAdc(0, undefined) === 0, "ADC zero is a valid measurement");
+  assert(parseTurbidityAdc(4095, undefined) === 4095, "ADC maximum is a valid measurement");
+  assert(parseTurbidityAdc(undefined, 1234) === 1234, "legacy raw_adc payloads remain supported");
+  assert(parseTurbidityAdc(1234, 1234) === 1234, "matching ADC aliases are accepted");
+  assert(parseTurbidityAdc(undefined, undefined) === null, "missing ADC must remain unavailable");
+  assert(parseTurbidityAdc(null, null) === null, "null ADC must remain unavailable");
+  assert(parseTurbidityAdc(4096, undefined) === null, "out-of-range ADC must be rejected");
+  assert(parseTurbidityAdc(1234.5, undefined) === null, "fractional ADC must be rejected");
+  assert(parseTurbidityAdc("1234", undefined) === null, "string ADC must not be coerced");
+  assert(parseTurbidityAdc(1234, 1235) === null, "conflicting ADC fields must be rejected");
 });

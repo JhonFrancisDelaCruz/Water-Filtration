@@ -2,6 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 import {
   parseClarityMeasurement,
   parseNtuMeasurement,
+  parseTurbidityAdc,
 } from "../_shared/ntuMeasurement.ts";
 import { resolveMqttDevice, UUID_V4_RE } from "./mqttValidation.ts";
 
@@ -63,6 +64,7 @@ Deno.serve(async (request) => {
       body.sensor_voltage ?? body.filtered_voltage ?? body.voltage,
       body.ntu_calibrated,
     );
+    const turbidityAdc = parseTurbidityAdc(body.turbidity_value, body.raw_adc);
     const clarity = parseClarityMeasurement(body.clarity_percentage);
     const mqttUsername = envelope?.username;
     const bodyDeviceId = body.device_id;
@@ -80,6 +82,7 @@ Deno.serve(async (request) => {
       !ISO_TIMESTAMP_RE.test(timestamp) ||
       !Number.isFinite(Date.parse(timestamp)) ||
       measurement === null ||
+      turbidityAdc === null ||
       clarity === null
     ) {
       return respond({ error: "Invalid MQTT sensor event" }, 400);
@@ -128,7 +131,7 @@ Deno.serve(async (request) => {
           device_reading_id: readingId,
           data_source: "physical_sensor",
           device_id: deviceId,
-          turbidity_value: null,
+          turbidity_value: turbidityAdc,
           sensor_voltage: measurement.sensorVoltage,
           ntu_value: measurement.ntuValue,
           ntu_calibrated: measurement.ntuCalibrated,

@@ -10,6 +10,7 @@ import {
   mergeCachedReadings,
 } from './offlineCache';
 import { selectRepresentativeNtuReadings } from './sensorReadings';
+import { normalizeAdcValue } from './sensorCalibrationMath';
 import {
   NTU_REFERENCE_CALIBRATION_APPROVED,
   normalizeCalibratedNtuValue,
@@ -155,6 +156,9 @@ export async function saveOfflineReading(reading) {
   const sensorVoltage = reading.sensor_voltage === null || reading.sensor_voltage === undefined
     ? null
     : normalizeSensorVoltage(reading.sensor_voltage);
+  const turbidityValue = typeof reading.turbidity_value === 'number'
+    ? normalizeAdcValue(reading.turbidity_value)
+    : null;
   const reportedNtu = reading.ntu_value === null || reading.ntu_value === undefined
     ? null
     : normalizeNtuValue(reading.ntu_value);
@@ -167,6 +171,7 @@ export async function saveOfflineReading(reading) {
     : normalizeClarityPercentage(reading.clarity_percentage);
   const waterStatus = reading.water_status || 'Uncalibrated';
   if ((reading.sensor_voltage !== null && reading.sensor_voltage !== undefined && sensorVoltage === null)
+      || turbidityValue === null
       || (reading.ntu_value !== null && reading.ntu_value !== undefined && reportedNtu === null)
       || (reading.clarity_percentage !== null && reading.clarity_percentage !== undefined && clarityPercentage === null)
       || !WATER_STATUSES.has(waterStatus)
@@ -176,14 +181,27 @@ export async function saveOfflineReading(reading) {
   }
   return serialize(async () => {
     const current = await readDeviceRows(READINGS_KEY, deviceId);
-    const exists = current.some((item) => item.device_reading_id === reading.device_reading_id);
-    if (exists) return current;
+    const existingIndex = current.findIndex(
+      (item) => item.device_reading_id === reading.device_reading_id,
+    );
+    if (existingIndex >= 0) {
+      const existing = current[existingIndex];
+      if (normalizeAdcValue(existing.turbidity_value) !== null) return current;
+
+      const restored = current.map((item, index) => (
+        index === existingIndex
+          ? { ...item, turbidity_value: turbidityValue, synced: false, synced_at: null }
+          : item
+      ));
+      await writeDeviceRows(READINGS_KEY, deviceId, restored);
+      return restored;
+    }
 
     const record = {
       id: reading.id || `ble:${reading.device_reading_id}`,
       device_reading_id: reading.device_reading_id,
       device_id: reading.device_id,
-      turbidity_value: null,
+      turbidity_value: turbidityValue,
       sensor_voltage: sensorVoltage,
       ntu_value: ntuCalibrated ? reportedNtu : null,
       ntu_calibrated: ntuCalibrated,
