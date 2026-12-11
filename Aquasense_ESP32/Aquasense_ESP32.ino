@@ -237,8 +237,8 @@ bool storageOk = false;
 // Local filtration cycle state
 bool localCycleActive = false;
 uint32_t localCycleNumber = 0;
-int localCycleInitialAdc = -1;
-int localCycleFinalAdc = -1;
+float localCycleInitialNtu = -1.0f;
+float localCycleFinalNtu = -1.0f;
 unsigned long localCycleStartedEpoch = 0;
 unsigned long localCycleEndedEpoch = 0;
 String localCycleState = "idle";
@@ -559,33 +559,24 @@ void notifyBleTurbidity(bool includePersistId) {
   const bool hasNtu = latestValid && std::isfinite(latestNtu)
     && latestNtu >= 0.0f && latestNtu <= AQUASENSE_NTU_MAX_VALUE;
   const float turbidityNtu = hasNtu ? latestNtu : -1.0f;
-  const float clarityPercentage = latestValid
-    ? latestClarityPercentage : NAN;
   char ntuText[24];
-  char clarityText[24];
   if (hasNtu) {
     snprintf(ntuText, sizeof(ntuText), "%.2f", turbidityNtu);
   } else {
     snprintf(ntuText, sizeof(ntuText), "null");
   }
-  if (std::isfinite(clarityPercentage)) {
-    snprintf(clarityText, sizeof(clarityText), "%.2f", clarityPercentage);
-  } else {
-    snprintf(clarityText, sizeof(clarityText), "null");
-  }
-  char payload[160];
+  char payload[128];
   const int payloadLength = snprintf(
     payload,
     sizeof(payload),
-    "T3|%s|%u|%d|%lu|%s|%u|%s|%s",
+    "T3|%s|%u|%d|%lu|%s|%u|%s",
     turbidityBleStatusCode(),
     hasNtu ? 1U : 0U,
     latestSpread,
     epoch,
     persistId,
     hasPersistId ? 1U : 0U,
-    ntuText,
-    clarityText);
+    ntuText);
   if (payloadLength < 0 || static_cast<size_t>(payloadLength) >= sizeof(payload)) return;
   bleTurbidity.setValue(
     reinterpret_cast<const uint8_t*>(payload),
@@ -604,11 +595,11 @@ void notifyBleCycleState(const String& opId) {
   const int payloadLength = snprintf(
     payload,
     sizeof(payload),
-    "C|%s|%lu|%d|%d|%lu|%lu|%s|%s",
+    "C|%s|%lu|%.2f|%.2f|%lu|%lu|%s|%s",
     localCycleState.c_str(),
     static_cast<unsigned long>(localCycleNumber),
-    localCycleInitialAdc,
-    localCycleFinalAdc,
+    localCycleInitialNtu,
+    localCycleFinalNtu,
     localCycleStartedEpoch,
     localCycleEndedEpoch,
     stateOpId.c_str(),
@@ -625,8 +616,8 @@ void notifyBleCycleState(const String& opId) {
 void loadLocalCycleState() {
   localCycleActive = prefs.getBool("cyc_act", false);
   localCycleNumber = prefs.getUInt("cyc_num", 0);
-  localCycleInitialAdc = prefs.getInt("cyc_init", -1);
-  localCycleFinalAdc = prefs.getInt("cyc_fin", -1);
+  localCycleInitialNtu = prefs.getFloat("cyc_init_ntu", -1.0f);
+  localCycleFinalNtu = prefs.getFloat("cyc_fin_ntu", -1.0f);
   localCycleStartedEpoch = prefs.getULong("cyc_st", 0);
   localCycleEndedEpoch = prefs.getULong("cyc_end", 0);
   localCycleState = prefs.getString("cyc_st_str", localCycleActive ? "in_progress" : "idle");
@@ -644,8 +635,8 @@ void loadLocalCycleState() {
     if (localCycleNumber == 0) localCycleNumber = 1;
   }
   if (localCycleMode != "online" && localCycleMode != "offline") localCycleMode = "offline";
-  if (localCycleInitialAdc < 0 || localCycleInitialAdc > 4095) localCycleInitialAdc = -1;
-  if (localCycleFinalAdc < 0 || localCycleFinalAdc > 4095) localCycleFinalAdc = -1;
+  if (!std::isfinite(localCycleInitialNtu) || localCycleInitialNtu < 0 || localCycleInitialNtu > AQUASENSE_NTU_MAX_VALUE) localCycleInitialNtu = -1.0f;
+  if (!std::isfinite(localCycleFinalNtu) || localCycleFinalNtu < 0 || localCycleFinalNtu > AQUASENSE_NTU_MAX_VALUE) localCycleFinalNtu = -1.0f;
   if (!localCycleLastStartOpId.isEmpty() && !isUuidV4(localCycleLastStartOpId)) {
     localCycleLastStartOpId = "";
   }
@@ -657,8 +648,8 @@ void loadLocalCycleState() {
 void saveLocalCycleState() {
   prefs.putBool("cyc_act", localCycleActive);
   prefs.putUInt("cyc_num", localCycleNumber);
-  prefs.putInt("cyc_init", localCycleInitialAdc);
-  prefs.putInt("cyc_fin", localCycleFinalAdc);
+  prefs.putFloat("cyc_init_ntu", localCycleInitialNtu);
+  prefs.putFloat("cyc_fin_ntu", localCycleFinalNtu);
   prefs.putULong("cyc_st", localCycleStartedEpoch);
   prefs.putULong("cyc_end", localCycleEndedEpoch);
   prefs.putString("cyc_st_str", localCycleState);
@@ -2374,15 +2365,15 @@ void serviceCycleCommand() {
           localCycleNumber++;
           localCycleActive = true;
           localCycleState = "in_progress";
-          localCycleInitialAdc = latestValid ? latestAdc : -1;
-          localCycleFinalAdc = -1;
+          localCycleInitialNtu = latestValid && std::isfinite(latestNtu) ? latestNtu : -1.0f;
+          localCycleFinalNtu = -1;
           localCycleStartedEpoch = nowEpoch;
           localCycleEndedEpoch = 0;
           localCycleLastStartOpId = operationId;
         } else {
           localCycleActive = false;
           localCycleState = (action == "complete") ? "completed" : "cancelled";
-          localCycleFinalAdc = (action == "complete" && latestValid) ? latestAdc : -1;
+          localCycleFinalNtu = (action == "complete" && latestValid && std::isfinite(latestNtu)) ? latestNtu : -1.0f;
           localCycleEndedEpoch = nowEpoch;
           localCycleLastEndOpId = operationId;
         }
@@ -2416,16 +2407,16 @@ void serviceCycleCommand() {
     localCycleActive = true;
     localCycleState = "in_progress";
     localCycleMode = "offline";
-    localCycleInitialAdc = latestValid ? latestAdc : -1;
-    localCycleFinalAdc = -1;
+    localCycleInitialNtu = latestValid && std::isfinite(latestNtu) ? latestNtu : -1.0f;
+    localCycleFinalNtu = -1;
     localCycleStartedEpoch = nowEpoch;
     localCycleEndedEpoch = 0;
     localCycleLastStartOpId = operationId;
     saveLocalCycleState();
     notifyBleStatus("CYCLE_OK|start");
     notifyBleCycleState(operationId);
-    Serial.printf("[CYCLE] Offline cycle #%lu started (initial ADC=%d)\n",
-                  (unsigned long)localCycleNumber, localCycleInitialAdc);
+    Serial.printf("[CYCLE] Offline cycle #%lu started (initial NTU=%.2f)\n",
+                  (unsigned long)localCycleNumber, localCycleInitialNtu);
   } else if (action == "complete") {
     if (localCycleLastEndOpId == operationId && localCycleState == "completed") {
       notifyBleStatus("CYCLE_OK|complete");
@@ -2439,14 +2430,14 @@ void serviceCycleCommand() {
     localCycleActive = false;
     localCycleState = "completed";
     localCycleMode = "offline";
-    localCycleFinalAdc = latestValid ? latestAdc : -1;
+    localCycleFinalNtu = latestValid && std::isfinite(latestNtu) ? latestNtu : -1.0f;
     localCycleEndedEpoch = nowEpoch;
     localCycleLastEndOpId = operationId;
     saveLocalCycleState();
     notifyBleStatus("CYCLE_OK|complete");
     notifyBleCycleState(operationId);
-    Serial.printf("[CYCLE] Offline cycle #%lu completed (final ADC=%d)\n",
-                  (unsigned long)localCycleNumber, localCycleFinalAdc);
+    Serial.printf("[CYCLE] Offline cycle #%lu completed (final NTU=%.2f)\n",
+                  (unsigned long)localCycleNumber, localCycleFinalNtu);
   } else {
     if (localCycleLastEndOpId == operationId && localCycleState == "cancelled") {
       notifyBleStatus("CYCLE_OK|cancel");
@@ -2460,7 +2451,7 @@ void serviceCycleCommand() {
     localCycleActive = false;
     localCycleState = "cancelled";
     localCycleMode = "offline";
-    localCycleFinalAdc = -1;
+    localCycleFinalNtu = -1;
     localCycleEndedEpoch = nowEpoch;
     localCycleLastEndOpId = operationId;
     saveLocalCycleState();
@@ -2992,14 +2983,10 @@ bool enqueueReading(const String& readingId, unsigned long epoch) {
   const bool hasNtu = latestValid && std::isfinite(latestNtu)
     && latestNtu >= 0.0f && latestNtu <= AQUASENSE_NTU_MAX_VALUE;
   if (!hasNtu) return false;
-  const String clarityJson = latestValid && std::isfinite(latestClarityPercentage)
-    ? String(latestClarityPercentage, 2)
-    : String("null");
   String payload = "{\"device\":\"ESP32-S3\",\"device_id\":\"" + provisionedDeviceId +
     "\",\"reading_id\":\"" + readingId + "\",\"timestamp\":\"" + String(stamp) +
     "\",\"recorded_at\":\"" + String(stamp) +
     "\",\"valid\":true,\"mode\":\"analog\",\"ntu_value\":" + String(latestNtu, 2) +
-    ",\"clarity_percentage\":" + clarityJson +
     ",\"water_status\":\"" + classifyWaterQuality(latestAdc) + "\"}";
 
   char path[72];
