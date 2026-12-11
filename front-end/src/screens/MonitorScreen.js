@@ -179,7 +179,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
         <View style={styles.titleRow}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.cardTitle, { color: palette.textStrong }]}>
-              {useCachedData && !isBleMode ? 'Cached turbidity graph' : 'Live turbidity graph'}
+              {useCachedData && !isBleMode ? 'Cached sensor signal' : 'Live sensor signal'}
             </Text>
 
             <Text style={[styles.cardSub, { color: palette.mutedText }]}>
@@ -192,7 +192,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
                     ? 'Configure Supabase to identify sensor data.'
                     : !activeDeviceId
                       ? 'Select an authorized device to view sensor data.'
-                      : `Firmware-reported NTU · ${chartData.length} points`)}
+                      : `Relative sensor signal · ${chartData.length} points`)}
             </Text>
           </View>
 
