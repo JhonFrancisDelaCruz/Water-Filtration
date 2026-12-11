@@ -17,7 +17,6 @@ import {
   calculateRemainingCycles,
   getValidCompletedCycles,
   getValidInProgressCycles,
-  calculateCycleProgress,
 } from '../services/filtrationCycleRecords';
 import { classifyDataError } from '../services/networkErrors';
 
@@ -140,9 +139,6 @@ export default function FiltrationCycleSection() {
   }, 0);
   const nextPassNumber = lastRecordedPass + 1;
   const targetReached = remainingPasses === 0 && !activeCycle && !hasInvalidActiveCycle;
-  const progressPercentage = targetReached
-    ? 100
-    : calculateCycleProgress(completed.length, passTarget);
   const focusStep = activeCycle
     ? activeCycle.cycle_number
     : targetReached
@@ -266,42 +262,6 @@ export default function FiltrationCycleSection() {
             {`of ${passTarget} configured`}
           </Text>
         ) : null}
-      </View>
-
-      <View style={styles.progressSection}>
-        <View style={styles.progressHeading}>
-          <Text style={[styles.progressLabel, { color: colors.mutedText }]}>
-            Filtration Progress
-          </Text>
-          <Text
-            accessibilityLabel={progressPercentage === null
-              ? 'Progress percentage unavailable'
-              : `Filtration progress ${progressPercentage} percent`}
-            style={[styles.progressValue, { color: colors.textStrong }]}
-          >
-            {progressPercentage === null ? '--' : `${progressPercentage}%`}
-          </Text>
-        </View>
-        <View
-          accessibilityRole="progressbar"
-          accessibilityLabel="Filtration progress"
-          accessibilityValue={{
-            min: 0,
-            max: 100,
-            now: progressPercentage === null ? 0 : progressPercentage,
-          }}
-          style={[styles.progressTrack, { backgroundColor: colors.divider }]}
-        >
-          <View
-            style={[
-              styles.progressFill,
-              {
-                width: `${progressPercentage === null ? 0 : progressPercentage}%`,
-                backgroundColor: colors.primary,
-              },
-            ]}
-          />
-        </View>
       </View>
 
       <Text style={[styles.explanation, { color: colors.mutedText }]}>
@@ -445,12 +405,6 @@ const styles = StyleSheet.create({
   countLabel: { fontSize: 11, marginTop: 1 },
   targetLabel: { fontSize: 10, paddingBottom: 2, fontVariant: ['tabular-nums'] },
   explanation: { fontSize: 10, lineHeight: 15, marginTop: 6, marginBottom: 18 },
-  progressSection: { marginTop: 14, marginBottom: 4 },
-  progressHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
-  progressLabel: { fontSize: 11, fontWeight: '600' },
-  progressValue: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  progressTrack: { height: 8, borderRadius: 8, overflow: 'hidden' },
-  progressFill: { height: '100%', borderRadius: 8 },
   stepper: { flexDirection: 'row', marginBottom: 16 },
   stepGroup: { flex: 1, minWidth: 0, alignItems: 'center' },
   stepLineRow: { width: '100%', height: 28, flexDirection: 'row', alignItems: 'center' },
