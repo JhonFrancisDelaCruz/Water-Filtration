@@ -10,9 +10,7 @@ import {
   mergeCachedReadings,
 } from './offlineCache';
 import { selectRepresentativeNtuReadings } from './sensorReadings';
-import { normalizeAdcValue } from './sensorCalibrationMath';
 import {
-  NTU_REFERENCE_CALIBRATION_APPROVED,
   normalizeCalibratedNtuValue,
   normalizeClarityPercentage,
   normalizeNtuValue,
@@ -153,25 +151,15 @@ export async function saveOfflineReading(reading) {
   if (!reading || typeof reading.device_reading_id !== 'string' || !UUID_RE.test(reading.device_reading_id)) {
     throw new Error('Offline reading must have a valid device_reading_id UUID.');
   }
-  const sensorVoltage = reading.sensor_voltage === null || reading.sensor_voltage === undefined
-    ? null
-    : normalizeSensorVoltage(reading.sensor_voltage);
-  const turbidityValue = typeof reading.turbidity_value === 'number'
-    ? normalizeAdcValue(reading.turbidity_value)
-    : null;
-  const reportedNtu = reading.ntu_value === null || reading.ntu_value === undefined
-    ? null
-    : normalizeNtuValue(reading.ntu_value);
-  const ntuCalibrated = NTU_REFERENCE_CALIBRATION_APPROVED
-    && reading.ntu_calibrated === true
-    && reportedNtu !== null
-    && sensorVoltage !== null;
+  const reportedNtu = normalizeNtuValue(reading.ntu_value);
+  const turbidityValue = reportedNtu === null ? null : Math.round(reportedNtu);
+  const sensorVoltage = null;
+  const ntuCalibrated = reportedNtu !== null;
   const clarityPercentage = reading.clarity_percentage === null || reading.clarity_percentage === undefined
     ? null
     : normalizeClarityPercentage(reading.clarity_percentage);
   const waterStatus = reading.water_status || 'Uncalibrated';
-  if ((reading.sensor_voltage !== null && reading.sensor_voltage !== undefined && sensorVoltage === null)
-      || turbidityValue === null
+  if (turbidityValue === null || reportedNtu === null
       || (reading.ntu_value !== null && reading.ntu_value !== undefined && reportedNtu === null)
       || (reading.clarity_percentage !== null && reading.clarity_percentage !== undefined && clarityPercentage === null)
       || !WATER_STATUSES.has(waterStatus)
@@ -186,11 +174,11 @@ export async function saveOfflineReading(reading) {
     );
     if (existingIndex >= 0) {
       const existing = current[existingIndex];
-      if (normalizeAdcValue(existing.turbidity_value) !== null) return current;
+      if (normalizeNtuValue(existing.ntu_value) !== null) return current;
 
       const restored = current.map((item, index) => (
         index === existingIndex
-          ? { ...item, turbidity_value: turbidityValue, synced: false, synced_at: null }
+          ? { ...item, turbidity_value: turbidityValue, ntu_value: reportedNtu, ntu_calibrated: true, sensor_voltage: null, synced: false, synced_at: null }
           : item
       ));
       await writeDeviceRows(READINGS_KEY, deviceId, restored);
