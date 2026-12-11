@@ -267,7 +267,6 @@ float latestFilteredSensorV = NAN;
 float latestEmaStepV = NAN;
 float latestRawNtu = NAN;      // calculated from the unfiltered window-average voltage
 float latestNtu = NAN;         // calculated from the filtered sensor voltage
-float latestClarityPercentage = NAN;
 bool  latestValid = false;
 const char* invalidWhy = "Starting";
 const char* latestStatusStr = "Starting";
@@ -2641,57 +2640,21 @@ void filterSensorReadings() {
   latestNtu = latestValid
     ? calculateNTU(latestFilteredSensorV, TURBIDITY_V_CLEAR_VOLTS)
     : NAN;
-  latestClarityPercentage = latestValid
-    ? clarityPercentageFromAdc(
-        latestAdc,
-        CLARITY_CLEAR_REFERENCE_ADC,
-        CLARITY_CLOUDY_REFERENCE_ADC)
-    : NAN;
-
-  const char* calibrationStatus = TURBIDITY_NTU_CALIBRATED
-    && isValidCleanWaterVoltage(TURBIDITY_V_CLEAR_VOLTS)
-    ? "validated" : "required";
+  const char* calculationStatus = isValidCleanWaterVoltage(TURBIDITY_V_CLEAR_VOLTS)
+    ? "ready" : "reference_invalid";
   const char* stabilityStatus = latestValid
     ? "stable"
     : (!strcmp(invalidWhy, "STABILIZING") ? "STABILIZING" :
        !strcmp(invalidWhy, "Unstable") ? "unstable" : "invalid");
-  if (latestValid) {
-    if (std::isfinite(latestNtu)) {
-      Serial.printf("[SENSOR] raw_adc=%d window_adc_avg=%d trim_adc_min=%d trim_adc_max=%d gpio4_mv=%.0f sensor_v=%.3f median_v=%.3f filtered_v=%.3f ema_step_v=%.3f window_ntu=%.2f filtered_ntu=%.2f ntu=%.2f spread_adc=%d samples=%d trim=%d median_window=%u window_ms=%lu stable_windows=%u/%u filter=%s ema_alpha=%.2f valid=yes status=%s stability=%s ntu_calibration=%s\n",
-                    latestRawAdc, latestAdc, sampleBufAdc[start], sampleBufAdc[end - 1],
-                    latestGpio4Mv, latestSensorV, latestMedianSensorV,
-                    latestFilteredSensorV, latestEmaStepV, latestRawNtu, latestNtu, latestNtu,
-                    latestSpread, NUM_SAMPLES, TRIM_COUNT,
-                    static_cast<unsigned>(TURBIDITY_MEDIAN_WINDOW_SIZE),
-                    static_cast<unsigned long>(NUM_SAMPLES * TURBIDITY_SAMPLE_INTERVAL_MS),
-                    static_cast<unsigned>(stableWindowCount),
-                    static_cast<unsigned>(TURBIDITY_STABILITY_WINDOWS),
-                    filterResponse, TURBIDITY_EMA_ALPHA, latestStatusStr, stabilityStatus,
-                    calibrationStatus);
-    } else {
-      Serial.printf("[SENSOR] raw_adc=%d window_adc_avg=%d trim_adc_min=%d trim_adc_max=%d gpio4_mv=%.0f sensor_v=%.3f median_v=%.3f filtered_v=%.3f ema_step_v=%.3f window_ntu=unavailable filtered_ntu=unavailable ntu=unavailable spread_adc=%d samples=%d trim=%d median_window=%u window_ms=%lu stable_windows=%u/%u filter=%s ema_alpha=%.2f valid=yes status=%s stability=%s ntu_calibration=%s\n",
-                    latestRawAdc, latestAdc, sampleBufAdc[start], sampleBufAdc[end - 1],
-                    latestGpio4Mv, latestSensorV, latestMedianSensorV,
-                    latestFilteredSensorV, latestEmaStepV, latestSpread, NUM_SAMPLES, TRIM_COUNT,
-                    static_cast<unsigned>(TURBIDITY_MEDIAN_WINDOW_SIZE),
-                    static_cast<unsigned long>(NUM_SAMPLES * TURBIDITY_SAMPLE_INTERVAL_MS),
-                    static_cast<unsigned>(stableWindowCount),
-                    static_cast<unsigned>(TURBIDITY_STABILITY_WINDOWS),
-                    filterResponse, TURBIDITY_EMA_ALPHA, latestStatusStr, stabilityStatus,
-                    calibrationStatus);
-    }
-  } else {
-    Serial.printf("[SENSOR] raw_adc=%d window_adc_avg=%d trim_adc_min=%d trim_adc_max=%d gpio4_mv=%.0f sensor_v=%.3f median_v=%.3f filtered_v=%.3f ema_step_v=%.3f window_ntu=unavailable filtered_ntu=unavailable ntu=unavailable spread_adc=%d samples=%d trim=%d median_window=%u window_ms=%lu stable_windows=%u/%u filter=%s ema_alpha=%.2f valid=no status=%s stability=%s ntu_calibration=%s\n",
-                  latestRawAdc, latestAdc, sampleBufAdc[start], sampleBufAdc[end - 1],
-                  latestGpio4Mv, latestSensorV, latestMedianSensorV,
-                  latestFilteredSensorV, latestEmaStepV, latestSpread, NUM_SAMPLES, TRIM_COUNT,
-                  static_cast<unsigned>(TURBIDITY_MEDIAN_WINDOW_SIZE),
-                  static_cast<unsigned long>(NUM_SAMPLES * TURBIDITY_SAMPLE_INTERVAL_MS),
-                  static_cast<unsigned>(stableWindowCount),
-                  static_cast<unsigned>(TURBIDITY_STABILITY_WINDOWS),
-                  filterResponse, TURBIDITY_EMA_ALPHA, latestStatusStr, stabilityStatus,
-                  calibrationStatus);
-  }
+  Serial.printf(
+    "[SENSOR] ntu=%s%.2f valid=%s status=%s stability=%s filter=%s calculation=%s\\n",
+    latestValid && std::isfinite(latestNtu) ? "" : "unavailable ",
+    latestValid && std::isfinite(latestNtu) ? latestNtu : 0.0f,
+    latestValid ? "yes" : "no",
+    latestStatusStr,
+    stabilityStatus,
+    filterResponse,
+    calculationStatus);
 }
 
 // ===================== CLASSIFICATION =====================
@@ -2760,7 +2723,7 @@ void updateOLED() {
   display.setCursor(96, 12);
   display.print("NTU");
 
-  const calculationReady = isValidCleanWaterVoltage(TURBIDITY_V_CLEAR_VOLTS);
+  const bool calculationReady = isValidCleanWaterVoltage(TURBIDITY_V_CLEAR_VOLTS);
   if (!calculationReady) {
     display.setTextSize(2);
     display.setCursor(0, 22);
