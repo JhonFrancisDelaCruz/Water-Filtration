@@ -8,6 +8,7 @@ import Svg, {
 } from 'react-native-svg';
 import { getColors, useTheme } from '../constants/theme';
 import { createChartTimeAxis } from '../services/chartTimeLabels';
+import { calculateSignalScale } from '../services/sensorGraphScale';
 
 const HEIGHT = 220;
 const PAD = { left: 44, right: 12, top: 20, bottom: 34 };
@@ -35,36 +36,6 @@ function createLinePath(points, getX, getY, maxGapMs) {
 
 function pointKey(point) {
   return String(point.id ?? point.device_reading_id ?? `${point.time}:${point.value}`);
-}
-
-export function calculateSignalScale(values, minBound = SIGNAL_MIN, maxBound = SIGNAL_MAX) {
-  const validValues = values.filter((value) => (
-    Number.isFinite(value) && value >= minBound && value <= maxBound
-  ));
-  if (!validValues.length) return { min: minBound, max: maxBound };
-
-  const dataMin = Math.min(...validValues);
-  const dataMax = Math.max(...validValues);
-  const availableSpan = maxBound - minBound;
-  const desiredSpan = Math.min(
-    availableSpan,
-    Math.max(MIN_SIGNAL_SPAN, (dataMax - dataMin) * 1.25),
-  );
-  const center = (dataMin + dataMax) / 2;
-  let min = center - desiredSpan / 2;
-  let max = center + desiredSpan / 2;
-
-  if (min < minBound) {
-    max += minBound - min;
-    min = minBound;
-  }
-  if (max > maxBound) {
-    min -= max - maxBound;
-    max = maxBound;
-  }
-  min = Math.max(minBound, Math.min(min, dataMin));
-  max = Math.min(maxBound, Math.max(max, dataMax));
-  return { min, max };
 }
 
 export default function TurbidityChart({
