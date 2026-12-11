@@ -27,7 +27,7 @@ export function mergeCachedReadings(existingRows, incomingRows, deviceId) {
   for (const reading of filterDeviceRecords(incomingRows, scopedDeviceId)) {
     const reportedNtu = normalizeNtuValue(reading.ntu_value);
     const ntuCalibrated = reportedNtu !== null;
-    const compatibilityValue = reportedNtu === null ? null : Math.round(reportedNtu);
+    const compatibilityValue = reportedNtu === null ? null : reportedNtu;
     const sensorVoltage = null;
     const clarityPercentage = reading.clarity_percentage === null || reading.clarity_percentage === undefined
       ? null
