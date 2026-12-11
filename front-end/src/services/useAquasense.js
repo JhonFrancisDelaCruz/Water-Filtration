@@ -688,10 +688,10 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       id: `ble:${readingId}`,
       device_reading_id: readingId,
       device_id: deviceId,
-      turbidity_value: parsed.adc,
-      sensor_voltage: parsed.sensorVoltage,
+      turbidity_value: parsed.ntuValue === null ? null : Math.round(parsed.ntuValue),
+      sensor_voltage: null,
       ntu_value: parsed.ntuValue,
-      ntu_calibrated: parsed.ntuCalibrated,
+      ntu_calibrated: parsed.ntuValue !== null,
       clarity_percentage: parsed.clarityPercentage,
       water_status: parsed.waterStatus,
       created_at: parsed.createdAt,
@@ -705,9 +705,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     const shouldPersist = parsed.persist || (now - lastSavedPersistMsRef.current >= 5000);
     if (shouldPersist) {
       lastSavedPersistMsRef.current = now;
-      if (parsed.adc === null) {
+      if (parsed.ntuValue === null) {
         setSyncStatus('error');
-        setSyncError('Raw ADC is unavailable from this firmware version; update firmware before syncing readings.');
+        setSyncError('Firmware did not provide a valid NTU value.');
       } else {
         void saveOfflineReading(row).then(() => {
           if (!mountedRef.current) return;
