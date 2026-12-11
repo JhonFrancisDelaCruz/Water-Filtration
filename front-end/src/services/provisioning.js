@@ -177,6 +177,7 @@ export function getConnectedDeviceName() {
 }
 
 function matchesAquaSenseDevice(device) {
+  if (!device || typeof device !== 'object') return false;
   const serviceTarget = BLE_SERVICE.toLowerCase();
   const normalizedName = String(device.name || '').trim().toLowerCase();
   return normalizedName === 'aquasense-esp32' ||
