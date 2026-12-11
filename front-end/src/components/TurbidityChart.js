@@ -11,8 +11,9 @@ import { createChartTimeAxis } from '../services/chartTimeLabels';
 
 const HEIGHT = 220;
 const PAD = { left: 44, right: 12, top: 20, bottom: 34 };
-const NTU_MIN = 0;
-const NTU_MAX = 3000;
+const SIGNAL_MIN = 0;
+const SIGNAL_MAX = 4095;
+const MIN_SIGNAL_SPAN = 400;
 const POINT_SPACING = 40;
 const LATEST_EDGE_THRESHOLD = 20;
 const TIME_ZONE = 'Asia/Manila';
@@ -36,10 +37,41 @@ function pointKey(point) {
   return String(point.id ?? point.device_reading_id ?? `${point.time}:${point.value}`);
 }
 
+export function calculateSignalScale(values, minBound = SIGNAL_MIN, maxBound = SIGNAL_MAX) {
+  const validValues = values.filter((value) => (
+    Number.isFinite(value) && value >= minBound && value <= maxBound
+  ));
+  if (!validValues.length) return { min: minBound, max: maxBound };
+
+  const dataMin = Math.min(...validValues);
+  const dataMax = Math.max(...validValues);
+  const availableSpan = maxBound - minBound;
+  const desiredSpan = Math.min(
+    availableSpan,
+    Math.max(MIN_SIGNAL_SPAN, (dataMax - dataMin) * 1.25),
+  );
+  const center = (dataMin + dataMax) / 2;
+  let min = center - desiredSpan / 2;
+  let max = center + desiredSpan / 2;
+
+  if (min < minBound) {
+    max += minBound - min;
+    min = minBound;
+  }
+  if (max > maxBound) {
+    min -= max - maxBound;
+    max = maxBound;
+  }
+  min = Math.max(minBound, Math.min(min, dataMin));
+  max = Math.min(maxBound, Math.max(max, dataMax));
+  return { min, max };
+}
+
 export default function TurbidityChart({
   data = [],
-  unit = 'NTU',
-  maxValue = NTU_MAX,
+  unit = 'Signal',
+  minValue = SIGNAL_MIN,
+  maxValue = SIGNAL_MAX,
   maxGapMs = 0,
 }) {
   const { dark } = useTheme();
@@ -52,7 +84,10 @@ export default function TurbidityChart({
   const hasPositionedInitially = useRef(false);
   const isAtLatest = useRef(true);
   const isUserScrolling = useRef(false);
-  const scaleMax = Number.isFinite(maxValue) && maxValue > 0 ? maxValue : NTU_MAX;
+  const scaleMinBound = Number.isFinite(minValue) ? minValue : SIGNAL_MIN;
+  const scaleMaxBound = Number.isFinite(maxValue) && maxValue > scaleMinBound
+    ? maxValue
+    : SIGNAL_MAX;
 
   const points = useMemo(() => {
     const unique = new Map();
@@ -63,8 +98,8 @@ export default function TurbidityChart({
       const time = point.timestamp ? Date.parse(point.timestamp) : NaN;
       if (
         !Number.isFinite(value)
-        || value < NTU_MIN
-        || value > scaleMax
+        || value < scaleMinBound
+        || value > scaleMaxBound
         || !Number.isFinite(time)
       ) return;
 
@@ -82,8 +117,13 @@ export default function TurbidityChart({
       || String(left.device_reading_id || left.reading_id || left.id || '')
         .localeCompare(String(right.device_reading_id || right.reading_id || right.id || ''))
     ));
-  }, [data, scaleMax]);
-  const yTicks = [scaleMax, scaleMax * 0.75, scaleMax * 0.5, scaleMax * 0.25, 0];
+  }, [data, scaleMinBound, scaleMaxBound]);
+  const { min: scaleMin, max: scaleMax } = useMemo(
+    () => calculateSignalScale(points.map((point) => point.value), scaleMinBound, scaleMaxBound),
+    [points, scaleMinBound, scaleMaxBound],
+  );
+  const yRange = Math.max(1, scaleMax - scaleMin);
+  const yTicks = Array.from({ length: 5 }, (_, index) => scaleMax - (yRange * index) / 4);
   const latestPoint = points[points.length - 1];
   const latestPointKey = latestPoint
     ? `${pointKey(latestPoint)}:${latestPoint.value}`
@@ -105,7 +145,7 @@ export default function TurbidityChart({
         : index / Math.max(points.length - 1, 1)
     )
   );
-  const getY = (value) => PAD.top + ((scaleMax - value) / scaleMax) * plotHeight;
+  const getY = (value) => PAD.top + ((scaleMax - value) / yRange) * plotHeight;
   const linePath = createLinePath(points, getX, getY, maxGapMs);
   const hasGap = maxGapMs > 0 && points.some((point, index) => (
     index > 0 && point.time - points[index - 1].time > maxGapMs
@@ -196,7 +236,7 @@ export default function TurbidityChart({
                     textAnchor="end"
                     alignmentBaseline="middle"
                   >
-                    {value.toLocaleString(undefined, { maximumFractionDigits: 1 })}
+                    {value.toLocaleString(undefined, { maximumFractionDigits: 0 })}
                   </SvgText>
                 </React.Fragment>
               );
