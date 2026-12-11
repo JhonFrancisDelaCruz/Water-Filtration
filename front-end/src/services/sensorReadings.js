@@ -7,7 +7,11 @@ const MAX_MERGED_READINGS = 200;
 
 export function isValidSensorReading(reading, nowMs = Date.now()) {
   if (!reading || (reading.data_source && reading.data_source !== 'physical_sensor')) return false;
-  if (normalizeNtuValue(reading.ntu_value) === null) return false;
+  const hasNtu = normalizeNtuValue(reading.ntu_value) !== null;
+  const clarity = reading.clarity_percentage;
+  const hasClarity = clarity !== null && clarity !== undefined && clarity !== ''
+    && Number.isFinite(Number(clarity)) && Number(clarity) >= 0 && Number(clarity) <= 100;
+  if (!hasNtu && !hasClarity) return false;
   const timestamp = Date.parse(reading.created_at);
   return Number.isFinite(timestamp)
     && timestamp <= nowMs + MAX_FUTURE_READING_MS;
