@@ -284,12 +284,6 @@ export default function TurbidityChart({
                     <Circle
                       cx={x}
                       cy={y}
-                      r={3}
-                      fill={lineColor}
-                    />
-                    <Circle
-                      cx={x}
-                      cy={y}
                       r={11}
                       fill="transparent"
                       onPress={() => {
