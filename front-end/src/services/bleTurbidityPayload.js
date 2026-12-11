@@ -23,7 +23,7 @@ export function parseBleTurbidityPayload(raw) {
   const version2 = raw.startsWith('T2|');
   if (!version3 && !version2 && !raw.startsWith('T|')) return null;
   const parts = raw.split('|');
-  if (parts.length < (version3 ? 9 : version2 ? 10 : 8)) return null;
+  if (parts.length < (version3 ? 8 : version2 ? 10 : 8)) return null;
 
   const offset = (version2 || version3) ? 0 : 1;
   const validFlag = parts[2 + offset].trim();
@@ -49,7 +49,7 @@ export function parseBleTurbidityPayload(raw) {
     && Number.isFinite(ntuValue)
     && ntuValue >= 0
     && ntuValue <= 3000;
-  const clarityText = version3 ? parts[8]?.trim() || '' : version2 ? parts[10]?.trim() || '' : '';
+  const clarityText = version3 ? '' : version2 ? parts[10]?.trim() || '' : '';
   const clarityValue = /^-?\d+(\.\d+)?$/.test(clarityText)
     ? Number(clarityText)
     : null;
