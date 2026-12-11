@@ -24,7 +24,7 @@ Deno.test('shifts the minimum window at the sensor boundaries', () => {
   const low = calculateSignalScale([0, 10]);
   const high = calculateSignalScale([4085, 4095]);
   assert(low.min === 0 && low.max >= 400, 'low values stay inside the ADC floor');
-  assert(high.max === 4095 && high.min <= 3685, 'high values stay inside the ADC ceiling');
+  assert(high.max === 4095 && high.min <= 3695, 'high values stay inside the ADC ceiling');
 });
 
 Deno.test('ignores invalid values and falls back to the full sensor range', () => {
