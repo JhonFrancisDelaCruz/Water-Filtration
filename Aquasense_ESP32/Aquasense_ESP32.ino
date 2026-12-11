@@ -568,13 +568,15 @@ void notifyBleTurbidity(bool includePersistId) {
   const int payloadLength = snprintf(
     payload,
     sizeof(payload),
-    "T3|%s|%u|%lu|%s|%u|%s",
+    "T4|%s|%u|%lu|%s|%u|%s|%.2f",
     turbidityBleStatusCode(),
     hasNtu ? 1U : 0U,
     epoch,
     persistId,
     hasPersistId ? 1U : 0U,
-    ntuText);
+    ntuText,
+    latestValid && std::isfinite(latestClarityPercentage)
+      ? latestClarityPercentage : -1.0f);
   if (payloadLength < 0 || static_cast<size_t>(payloadLength) >= sizeof(payload)) return;
   bleTurbidity.setValue(
     reinterpret_cast<const uint8_t*>(payload),
@@ -2640,6 +2642,9 @@ void filterSensorReadings() {
   latestNtu = latestValid
     ? calculateNTU(latestFilteredSensorV, TURBIDITY_V_CLEAR_VOLTS)
     : NAN;
+  latestClarityPercentage = latestValid
+    ? clarityPercentageFromAdc(latestAdc, CLARITY_CLEAR_REFERENCE_ADC, CLARITY_CLOUDY_REFERENCE_ADC)
+    : NAN;
   const char* calculationStatus = isValidCleanWaterVoltage(TURBIDITY_V_CLEAR_VOLTS)
     ? "ready" : "reference_invalid";
   const char* stabilityStatus = latestValid
@@ -2932,7 +2937,8 @@ bool enqueueReading(const String& readingId, unsigned long epoch) {
     "\",\"reading_id\":\"" + readingId + "\",\"timestamp\":\"" + String(stamp) +
     "\",\"recorded_at\":\"" + String(stamp) +
     "\",\"valid\":true,\"mode\":\"analog\",\"ntu_value\":" + String(latestNtu, 2) +
-    ",\"water_status\":\"" + classifyWaterQuality(latestFilteredSensorV) + "\"}";
+    ",\"water_status\":\"" + classifyWaterQuality(latestFilteredSensorV) +
+    "\",\"clarity_percentage\":" + String(latestClarityPercentage, 2) + "}";
 
   char path[72];
   char tempPath[76];
