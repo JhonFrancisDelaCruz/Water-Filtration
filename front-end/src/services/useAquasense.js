@@ -324,6 +324,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         ? { ...current, readings: [] }
         : current
     ));
+    setBleReadings([]);
     setRealtimeReadings((current) => current.filter(
       (reading) => String(reading.device_id || '').toLowerCase() !== scopedDeviceId,
     ));
