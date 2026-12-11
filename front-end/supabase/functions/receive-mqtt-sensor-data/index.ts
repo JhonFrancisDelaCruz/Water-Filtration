@@ -1,5 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
-import { parseNtuMeasurement } from "../_shared/ntuMeasurement.ts";
+import {
+  parseClarityMeasurement,
+  parseNtuMeasurement,
+} from "../_shared/ntuMeasurement.ts";
 import { resolveMqttDevice, UUID_V4_RE } from "./mqttValidation.ts";
 
 const supabase = createClient(
@@ -55,13 +58,12 @@ Deno.serve(async (request) => {
     }
 
     const status = body.water_status;
-    const value = Number(
-      body.raw_adc ?? body.turbidity_value ?? body.turbidity,
-    );
     const measurement = parseNtuMeasurement(
-      body.ntu,
-      body.sensor_voltage ?? body.voltage,
+      body.ntu_value,
+      body.sensor_voltage ?? body.filtered_voltage ?? body.voltage,
+      body.ntu_calibrated,
     );
+    const clarity = parseClarityMeasurement(body.clarity_percentage);
     const mqttUsername = envelope?.username;
     const bodyDeviceId = body.device_id;
     const readingId = body.reading_id;
@@ -73,14 +75,12 @@ Deno.serve(async (request) => {
       !mqttUsername.length ||
       !UUID_V4_RE.test(bodyDeviceId || "") ||
       !UUID_V4_RE.test(readingId || "") ||
-      !Number.isInteger(value) ||
-      value < 0 ||
-      value > 4095 ||
       !["Good", "Warning", "Poor", "Uncalibrated"].includes(status) ||
       typeof timestamp !== "string" ||
       !ISO_TIMESTAMP_RE.test(timestamp) ||
       !Number.isFinite(Date.parse(timestamp)) ||
-      measurement === null
+      measurement === null ||
+      clarity === null
     ) {
       return respond({ error: "Invalid MQTT sensor event" }, 400);
     }
@@ -128,9 +128,11 @@ Deno.serve(async (request) => {
           device_reading_id: readingId,
           data_source: "physical_sensor",
           device_id: deviceId,
-          turbidity_value: value,
+          turbidity_value: null,
           sensor_voltage: measurement.sensorVoltage,
           ntu_value: measurement.ntuValue,
+          ntu_calibrated: measurement.ntuCalibrated,
+          clarity_percentage: clarity.clarityPercentage,
           water_status: status,
           created_at: timestamp,
         },

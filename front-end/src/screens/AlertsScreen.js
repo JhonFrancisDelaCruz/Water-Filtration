@@ -378,7 +378,7 @@ export default function AlertsScreen({ onRegisterDevice }) {
             style={[
               styles.card,
               !dark && shadow,
-              { backgroundColor: palette.card, borderColor: palette.border, borderLeftColor: tone, borderWidth: dark ? StyleSheet.hairlineWidth : 0 },
+              { backgroundColor: palette.card, borderColor: palette.border, borderLeftColor: tone, borderWidth: 1 },
               !alert.is_read && styles.unread,
             ]}
           >

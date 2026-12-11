@@ -17,17 +17,40 @@
 // 10 kOhm and 5.1 kOhm in series from sensor AO to GPIO4; 20 kOhm from GPIO4 to GND.
 // The sensor-output to ADC-input multiplier is (10k + 5.1k + 20k) / 20k = 1.755.
 #define TURBIDITY_DIVIDER_MULTIPLIER 1.755f
-// Set to the measured SEN0189 clean-water AO voltage (volts). Zero disables NTU output.
+// Set to the measured SEN0189 clean-water AO voltage (volts).
 #define TURBIDITY_V_CLEAR_VOLTS 3.72f
+#define CLARITY_CLEAR_REFERENCE_ADC 1242
+#define CLARITY_CLOUDY_REFERENCE_ADC 800
+
+// Legacy SEN0189 polynomial defaults. Override curve and limits only with known-NTU standards.
+#ifndef TURBIDITY_NTU_REFERENCE_CLEAR_VOLTS
+  #define TURBIDITY_NTU_REFERENCE_CLEAR_VOLTS 4.20f
+#endif
+#ifndef TURBIDITY_NTU_MIN_CALIBRATED_VOLTS
+  #define TURBIDITY_NTU_MIN_CALIBRATED_VOLTS 2.563f
+#endif
+#ifndef TURBIDITY_NTU_MAX_VALUE
+  #define TURBIDITY_NTU_MAX_VALUE 3000.0f
+#endif
+#ifndef TURBIDITY_NTU_COEFFICIENT_A
+  #define TURBIDITY_NTU_COEFFICIENT_A -1120.4f
+#endif
+#ifndef TURBIDITY_NTU_COEFFICIENT_B
+  #define TURBIDITY_NTU_COEFFICIENT_B 5742.3f
+#endif
+#ifndef TURBIDITY_NTU_COEFFICIENT_C
+  #define TURBIDITY_NTU_COEFFICIENT_C -4352.9f
+#endif
+
 #define TURBIDITY_SAMPLE_COUNT 50
 #define TURBIDITY_TRIM_COUNT 10
 #define TURBIDITY_SAMPLE_INTERVAL_MS 5UL
 #define TURBIDITY_MEDIAN_WINDOW_SIZE 3U
 #define TURBIDITY_MAX_SPREAD_ADC 200
-// A moderate EMA damps residual window noise; large stable-window changes still reset immediately.
-#define TURBIDITY_EMA_ALPHA 0.35f
-// Require three consecutive 50-sample windows before publishing a measurement.
-#define TURBIDITY_STABILITY_WINDOWS 3U
+// Median + trimmed averaging reject spikes; a faster EMA shortens step response.
+#define TURBIDITY_EMA_ALPHA 0.65f
+// Each 50-sample window is about 250 ms; two stable windows reduce settle delay.
+#define TURBIDITY_STABILITY_WINDOWS 2U
 #define TURBIDITY_RAIL_LOW_MV 50
 #define TURBIDITY_RAIL_HIGH_MV 3200
 #define TURBIDITY_ADC_RAIL_HIGH_COUNTS 4090
@@ -35,6 +58,15 @@
 // Keep disabled until thresholds have been measured on the assembled device.
 // Raw ADC counts are never treated as NTU. Statuses are indicators, not safety claims.
 #define TURBIDITY_CALIBRATED 0
+
+// Enable only after validating the NTU curve with known reference solutions.
+#ifndef TURBIDITY_NTU_CALIBRATED
+  #define TURBIDITY_NTU_CALIBRATED 1
+#endif
+
+#if TURBIDITY_NTU_CALIBRATED != 0 && TURBIDITY_NTU_CALIBRATED != 1
+  #error "TURBIDITY_NTU_CALIBRATED must be 0 or 1."
+#endif
 #define TURBIDITY_ADC_HIGHER_IS_CLEARER 1
 #define TURBIDITY_GOOD_LIMIT_ADC 0
 #define TURBIDITY_POOR_LIMIT_ADC 0

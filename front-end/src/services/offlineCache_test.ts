@@ -32,12 +32,25 @@ Deno.test('cloud reading cache deduplicates records and preserves pending local 
     { ...pending, id: 9, synced: true },
     { ...cached, turbidity_value: 1900 },
     { ...cached, id: 10, device_reading_id: 'invalid', turbidity_value: 5000 },
+    {
+      id: 11,
+      device_id: deviceId,
+      device_reading_id: 'reading-no-adc',
+      data_source: 'physical_sensor',
+      turbidity_value: null,
+      sensor_voltage: 3.72,
+      ntu_value: null,
+      ntu_calibrated: false,
+      water_status: 'Uncalibrated',
+      created_at: '2026-01-01T00:03:00Z',
+    },
   ], deviceId);
 
-  assert(merged.length === 2, 'existing cache rows should be updated without duplication');
+  assert(merged.length === 3, 'existing cache rows should be updated and readings without ADC should be cached');
   assert(merged.find((row) => row.device_reading_id === 'reading-pending')?.synced === false, 'a pending local upload must not be overwritten by a cloud cache write');
   assert(merged.find((row) => row.device_reading_id === 'reading-cached')?.turbidity_value === 1900, 'a synced cloud row should refresh in the cache');
-  assert(merged.every((row) => row.turbidity_value <= 4095), 'invalid sensor values must not enter the cache');
+  assert(merged.find((row) => row.device_reading_id === 'reading-no-adc')?.turbidity_value === null, 'the cache must preserve absent ADC as null');
+  assert(merged.every((row) => row.turbidity_value === null || row.turbidity_value <= 4095), 'invalid sensor values must not enter the cache');
 });
 
 Deno.test('cloud cycle cache preserves pending cycle updates and merges by operation ID', () => {

@@ -4,6 +4,7 @@ import Button from './Button';
 import Card from './Card';
 import { useThemedDialog } from './ThemedDialog';
 import { getColors, useTheme } from '../constants/theme';
+import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 import {
   getFiltrationCycles,
   startFiltrationCycle,
@@ -13,12 +14,21 @@ import { useAquasense } from '../services/useAquasense';
 import { useDevice } from '../services/deviceContext';
 import { filterDeviceRecords } from '../services/deviceScope';
 import {
-  calculateCycleProgress,
+  calculateRemainingCycles,
   getValidCompletedCycles,
   getValidInProgressCycles,
 } from '../services/filtrationCycleRecords';
 import { classifyDataError } from '../services/networkErrors';
-import { normalizeNtuValue } from '../services/ntuMeasurements';
+
+const MAX_VISIBLE_STEPS = 5;
+
+function getVisibleStepNumbers(totalSteps, focusStep) {
+  const total = Math.max(totalSteps || 0, focusStep || 0);
+  if (total <= 0) return [];
+  const count = Math.min(total, MAX_VISIBLE_STEPS);
+  const first = Math.max(1, Math.min(focusStep - 2, total - count + 1));
+  return Array.from({ length: count }, (_, index) => first + index);
+}
 
 export default function FiltrationCycleSection() {
   const showDialog = useThemedDialog();
@@ -39,6 +49,7 @@ export default function FiltrationCycleSection() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [busyDeviceId, setBusyDeviceId] = useState('');
+  const [readyDeviceId, setReadyDeviceId] = useState('');
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
 
@@ -111,20 +122,45 @@ export default function FiltrationCycleSection() {
     : null;
   const hasInvalidActiveCycle = activeCycles.length > 1 || activeRecords.length > activeCycles.length;
 
-  const configuredTarget = Number(activeDevice?.total_cycles);
-  const validConfiguredTarget = Number.isSafeInteger(configuredTarget) && configuredTarget > 0
+  const configuredTargetValue = activeDevice?.total_cycles;
+  const configuredTarget = configuredTargetValue === null
+      || configuredTargetValue === undefined
+      || configuredTargetValue === ''
+    ? null
+    : Number(configuredTargetValue);
+  const passTarget = Number.isSafeInteger(configuredTarget) && configuredTarget >= 0
     ? configuredTarget
     : null;
-  const estimatedTarget = validConfiguredTarget;
-  const estimatedAdditional = !visibleLoading && cyclesLoaded && estimatedTarget
-    ? Math.max(0, estimatedTarget - completed.length)
-    : null;
-  const activeProgress = calculateCycleProgress(completed.length, estimatedTarget);
+  const remainingPasses = passTarget === null
+    ? null
+    : calculateRemainingCycles(passTarget, completed.length);
+  const lastRecordedPass = visibleCycles.reduce((maximum, cycle) => {
+    const number = Number(cycle.cycle_number);
+    return Number.isSafeInteger(number) && number > maximum ? number : maximum;
+  }, 0);
+  const nextPassNumber = lastRecordedPass + 1;
+  const targetReached = remainingPasses === 0 && !activeCycle && !hasInvalidActiveCycle;
+  const readyForPass = readyDeviceId === activeDeviceId;
+  const focusStep = activeCycle
+    ? activeCycle.cycle_number
+    : targetReached
+      ? passTarget
+      : nextPassNumber;
+  const stepNumbers = getVisibleStepNumbers(passTarget, focusStep);
+  const completedPassNumbers = new Set(completed.map((cycle) => cycle.cycle_number));
+
+  useEffect(() => {
+    setReadyDeviceId('');
+  }, [activeDeviceId]);
+
+  useEffect(() => {
+    if (activeCycle || targetReached) setReadyDeviceId('');
+  }, [activeCycle, targetReached]);
 
   if (!activeDeviceId) {
     return (
       <Card>
-        <Text style={[styles.title, { color: colors.textStrong }]}>Filtration Cycle</Text>
+        <Text style={[styles.title, { color: colors.textStrong }]}>FILTRATION PREDICTOR</Text>
         <Text style={[styles.note, { color: colors.mutedText }]}>
           Register an AquaSense device to track filtration cycles.
         </Text>
@@ -166,8 +202,9 @@ export default function FiltrationCycleSection() {
       isOwner,
       offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
       keepConnected: bleStatus === 'connected',
-      latestTurbidity: normalizeNtuValue(activeLatest?.ntu_value),
+      latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
     });
+    setReadyDeviceId('');
   };
 
   const confirmCompletion = () => {
@@ -185,7 +222,7 @@ export default function FiltrationCycleSection() {
               isOwner,
               offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
               keepConnected: bleStatus === 'connected',
-              latestTurbidity: normalizeNtuValue(activeLatest?.ntu_value),
+              latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
             }));
           },
         },
@@ -198,158 +235,205 @@ export default function FiltrationCycleSection() {
     : !cyclesLoaded
       ? '--'
       : String(completed.length);
-  const estimateValue = visibleLoading
-    ? '…'
-    : estimatedAdditional === null
-      ? '--'
-      : String(estimatedAdditional);
-
   return (
     <Card>
       <View style={styles.headerRow}>
-        <Text style={[styles.title, { color: colors.textStrong }]}>Filtration Cycle</Text>
-        <View style={[
-          styles.statusBadge,
-          { backgroundColor: activeCycle ? colors.successBg : colors.neutralBg },
-        ]}>
-          <Text style={[
-            styles.statusText,
-            { color: activeCycle ? colors.success : colors.link },
-          ]}>
-            {activeCycle ? 'In Progress' : 'Ready'}
-          </Text>
-        </View>
+        <Text style={[styles.title, { color: colors.textStrong }]}>FILTRATION PREDICTOR</Text>
+        {activeCycle ? (
+          <Text style={[styles.headerStatus, { color: colors.mutedText }]}>IN PROGRESS</Text>
+        ) : null}
       </View>
 
-      {!activeCycle ? (
-        <>
-          <View style={styles.statsRow}>
-            <View style={[styles.statBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-              <Text style={[styles.statLabel, { color: colors.mutedText }]}>Completed cycles</Text>
-              <Text style={[styles.statValue, { color: colors.textStrong }]}>{completedValue}</Text>
-            </View>
-            {estimatedTarget !== null ? (
-              <View style={[styles.statBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-                <Text style={[styles.statLabel, { color: colors.mutedText }]}>Cycles remaining to target</Text>
-                <Text style={[styles.statValue, { color: colors.textStrong }]}>{estimateValue}</Text>
-              </View>
-            ) : null}
-          </View>
+      <View style={styles.countRow}>
+        <View style={styles.countCopy}>
+          <Text
+            accessibilityLabel={targetReached
+              ? 'Target reached'
+              : remainingPasses === null
+                ? 'Pass estimate unavailable'
+                : `${remainingPasses} passes remaining to configured target`}
+            style={[
+              styles.countValue,
+              targetReached && styles.targetReached,
+              { color: colors.textStrong },
+            ]}
+          >
+            {targetReached ? 'Target Reached' : remainingPasses === null ? '—' : remainingPasses}
+          </Text>
+          <Text style={[styles.countLabel, { color: colors.mutedText }]}>
+            {targetReached
+              ? 'Configured pass target met'
+              : remainingPasses === null
+                ? 'Estimate unavailable'
+                : 'passes remaining'}
+          </Text>
+        </View>
+        {passTarget !== null ? (
+          <Text style={[styles.targetLabel, { color: colors.mutedText }]}>
+            {`of ${passTarget} configured`}
+          </Text>
+        ) : null}
+      </View>
 
-          {estimatedTarget !== null ? (
-            <Text style={[styles.explanation, { color: colors.mutedText }]}>
-              Remaining count uses the configured device cycle target. It is not estimated from sensor readings or NTU.
-            </Text>
-          ) : null}
+      <Text style={[styles.explanation, { color: colors.mutedText }]}>
+        {passTarget === null
+          ? 'No pass target is configured. The cycle count is not estimated from NTU.'
+          : 'Count uses the configured manual-pass target and completed cycle records.'}
+      </Text>
 
-          {loadError ? (
-            <View>
-              <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
-                {loadError}
-              </Text>
-              <Button
-                title={loading ? 'Retrying…' : 'Retry cycle data'}
-                icon="refresh"
-                variant="ghost"
-                height={40}
-                style={styles.retryButton}
-                loading={loading}
-                disabled={loading}
-                onPress={() => { void refresh(); }}
-              />
-            </View>
-          ) : null}
-          {actionError ? (
-            <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
-              {actionError}
-            </Text>
-          ) : null}
-          {hasInvalidActiveCycle ? (
-            <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
-              Active cycle records are inconsistent. Refresh before continuing.
-            </Text>
-          ) : null}
-
-          <Button
-            title={visibleBusy ? 'Starting…' : 'Start Cycle'}
-            icon="refresh"
-            loading={visibleBusy}
-            onPress={() => { void runAction(startCycle); }}
-            disabled={
-              !isOwner
-              || !activeDeviceId
-              || visibleLoading
-              || visibleBusy
-              || Boolean(loadError)
-              || hasInvalidActiveCycle
-            }
-            height={44}
-          />
-        </>
-      ) : (
-        <>
-          <View style={styles.activeRow}>
-            <View>
-              <Text style={[styles.activeLabel, { color: colors.mutedText }]}>Current cycle</Text>
-              <Text style={[styles.cycleNumber, { color: colors.textStrong }]}>
-                {String(activeCycle.cycle_number).padStart(2, '0')}
-              </Text>
-            </View>
-            {activeProgress !== null ? (
-              <Text style={[styles.progressValue, { color: colors.textStrong }]}>
-                {`${activeProgress}%`}
-              </Text>
-            ) : null}
-          </View>
-          {activeProgress !== null ? (
-            <View style={[styles.progressTrack, { backgroundColor: colors.trackBg }]}>
-              <View
-                style={[
-                  styles.progressFill,
+      <View style={styles.stepper}>
+        {stepNumbers.map((stepNumber, index) => {
+          const isCompleted = completedPassNumbers.has(stepNumber);
+          const isActive = activeCycle?.cycle_number === stepNumber;
+          const isReady = readyForPass && nextPassNumber === stepNumber;
+          const isFocused = isCompleted || isActive || isReady;
+          const leftStepCompleted = index > 0
+            && completedPassNumbers.has(stepNumbers[index - 1]);
+          const rightStepCompleted = completedPassNumbers.has(stepNumber);
+          return (
+            <View key={stepNumber} style={styles.stepGroup}>
+              <View style={styles.stepLineRow}>
+                <View style={[
+                  styles.stepLine,
+                  { backgroundColor: leftStepCompleted ? colors.primary : colors.divider },
+                  index === 0 && styles.hiddenStepLine,
+                ]} />
+                <View style={[
+                  styles.stepDot,
                   {
-                    width: `${activeProgress}%`,
-                    backgroundColor: colors.accent,
+                    backgroundColor: isFocused ? colors.primary : colors.softSurface,
+                    borderColor: isFocused ? colors.primary : colors.buttonBorder,
                   },
-                ]}
-              />
+                ]}>
+                  <Text style={[
+                    styles.stepNumber,
+                    { color: isFocused ? colors.accentText : colors.mutedText },
+                  ]}>
+                    {stepNumber}
+                  </Text>
+                </View>
+                <View style={[
+                  styles.stepLine,
+                  { backgroundColor: rightStepCompleted ? colors.primary : colors.divider },
+                  index === stepNumbers.length - 1 && styles.hiddenStepLine,
+                ]} />
+              </View>
+              <Text style={[
+                styles.stepLabel,
+                { color: isFocused ? colors.textStrong : colors.mutedText },
+              ]}>
+                {`Step ${stepNumber}`}
+              </Text>
             </View>
-          ) : null}
+          );
+        })}
+      </View>
 
-          {actionError ? (
-            <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
-              {actionError}
-            </Text>
-          ) : null}
+      <View style={[styles.subStatus, { borderBottomColor: colors.divider }]}>
+        <Text style={[styles.subStatusText, { color: colors.mutedText }]}>
+          {visibleLoading ? 'Loading completed passes…' : `${completedValue} completed`}
+        </Text>
+        <Text style={[styles.subStatusText, styles.subStatusRight, { color: colors.textStrong }]}>
+          {activeCycle
+            ? `Pass ${activeCycle.cycle_number}${passTarget === null ? '' : ` of ${passTarget}`} · in progress`
+            : readyForPass
+              ? `Pass ${nextPassNumber} ready to start`
+            : targetReached
+              ? 'Target reached'
+              : `Next · Pass ${nextPassNumber}`}
+        </Text>
+      </View>
+
+      {activeCycle ? (
+        <Text style={[styles.instruction, { color: colors.textStrong }]}>
+          Filter the water manually. Do not remove it immediately.
+        </Text>
+      ) : null}
+
+      {loadError ? (
+        <View>
+          <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
+            {loadError}
+          </Text>
           <Button
-            title={visibleBusy ? 'Completing…' : 'Complete Cycle'}
-            icon="check"
-            loading={visibleBusy}
-            onPress={confirmCompletion}
-            disabled={!isOwner || visibleBusy || visibleLoading}
-            height={44}
+            title={loading ? 'Retrying…' : 'Retry cycle data'}
+            icon="refresh"
+            variant="ghost"
+            height={40}
+            style={styles.retryButton}
+            loading={loading}
+            disabled={loading}
+            onPress={() => { void refresh(); }}
           />
-        </>
-      )}
+        </View>
+      ) : null}
+      {actionError ? (
+        <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
+          {actionError}
+        </Text>
+      ) : null}
+      {hasInvalidActiveCycle ? (
+        <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
+          Active cycle records are inconsistent. Refresh before continuing.
+        </Text>
+      ) : null}
+
+      <View style={[styles.divider, { backgroundColor: colors.divider }]} />
+      <Button
+        title={targetReached
+          ? 'Target Reached'
+          : visibleBusy
+            ? activeCycle ? 'Completing Pass…' : 'Starting Pass…'
+            : activeCycle
+              ? `Complete Pass ${activeCycle.cycle_number}`
+              : nextPassNumber === 1 && !readyForPass
+                ? 'Start Cycle'
+                : `Start Pass ${nextPassNumber}`}
+        loading={visibleBusy}
+        onPress={activeCycle
+          ? confirmCompletion
+          : readyForPass
+            ? () => { void runAction(startCycle); }
+            : () => { setReadyDeviceId(activeDeviceId); }}
+        disabled={
+          !isOwner
+          || !activeDeviceId
+          || visibleLoading
+          || visibleBusy
+          || Boolean(loadError)
+          || hasInvalidActiveCycle
+          || targetReached
+        }
+        height={46}
+      />
     </Card>
   );
 }
 
 const styles = StyleSheet.create({
-  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, paddingBottom: 10 },
-  title: { fontSize: 15, fontWeight: '700' },
-  statusBadge: { borderRadius: 12, paddingHorizontal: 9, paddingVertical: 5 },
-  statusText: { fontSize: 11, fontWeight: '700' },
-  statsRow: { flexDirection: 'row', gap: 8, marginTop: 2 },
-  statBox: { flex: 1, minHeight: 82, borderWidth: 1, borderRadius: 12, padding: 12, justifyContent: 'space-between' },
-  statLabel: { fontSize: 11, lineHeight: 15 },
-  statValue: { fontSize: 24, fontWeight: '800', marginTop: 8 },
-  explanation: { fontSize: 10, lineHeight: 15, marginTop: 8, marginBottom: 10 },
-  error: { fontSize: 11, lineHeight: 16, marginBottom: 8 },
-  retryButton: { alignSelf: 'flex-start', marginBottom: 8, paddingHorizontal: 12 },
-  activeRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginTop: 4 },
-  activeLabel: { fontSize: 11 },
-  cycleNumber: { fontSize: 28, lineHeight: 34, fontWeight: '800', marginTop: 2 },
-  progressValue: { fontSize: 20, lineHeight: 26, fontWeight: '800' },
-  progressTrack: { height: 7, borderRadius: 4, overflow: 'hidden', marginTop: 10, marginBottom: 14 },
-  progressFill: { height: '100%', borderRadius: 4 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, paddingBottom: 12 },
+  title: { fontSize: 11, fontWeight: '700', letterSpacing: 1.1 },
+  headerStatus: { fontSize: 9, fontWeight: '700', letterSpacing: 0.8 },
+  countRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 10 },
+  countCopy: { flex: 1 },
+  countValue: { fontSize: 38, lineHeight: 44, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  targetReached: { fontSize: 24, lineHeight: 30 },
+  countLabel: { fontSize: 11, marginTop: 1 },
+  targetLabel: { fontSize: 10, paddingBottom: 2, fontVariant: ['tabular-nums'] },
+  explanation: { fontSize: 10, lineHeight: 15, marginTop: 6, marginBottom: 18 },
+  stepper: { flexDirection: 'row', marginBottom: 16 },
+  stepGroup: { flex: 1, minWidth: 0, alignItems: 'center' },
+  stepLineRow: { width: '100%', height: 28, flexDirection: 'row', alignItems: 'center' },
+  stepLine: { flex: 1, height: 1 },
+  hiddenStepLine: { opacity: 0 },
+  stepDot: { width: 28, height: 28, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  stepNumber: { fontSize: 10, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  stepLabel: { fontSize: 9, lineHeight: 13, marginTop: 5, textAlign: 'center' },
+  subStatus: { flexDirection: 'row', justifyContent: 'space-between', gap: 10, borderBottomWidth: 1, paddingBottom: 10 },
+  subStatusText: { flex: 1, fontSize: 10, lineHeight: 14, fontVariant: ['tabular-nums'] },
+  subStatusRight: { textAlign: 'right' },
+  instruction: { fontSize: 12, lineHeight: 18, marginTop: 12 },
+  error: { fontSize: 11, lineHeight: 16, marginTop: 10 },
+  retryButton: { alignSelf: 'flex-start', marginTop: 8, paddingHorizontal: 12 },
+  divider: { height: 1, marginTop: 14, marginBottom: 12 },
 });

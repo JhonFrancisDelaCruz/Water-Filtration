@@ -7,6 +7,7 @@ import {
   isValidCycle,
   isValidReading,
   partitionBatch,
+  prepareReadingForSync,
   type JsonRecord,
 } from "./validation.ts";
 import {
@@ -68,7 +69,7 @@ async function syncReadings(deviceId: string, input: unknown[]) {
   try {
     const response = await adminClient.rpc("sync_offline_sensor_readings", {
       p_device_id: deviceId,
-      p_readings: validItems.map(({ item }) => item),
+      p_readings: validItems.map(({ item }) => prepareReadingForSync(item)),
     });
     if (response.error) throw response.error;
     data = response.data;
@@ -87,48 +88,6 @@ async function syncReadings(deviceId: string, input: unknown[]) {
     true,
   );
 
-  for (const { item, index } of validItems) {
-    if (!results[index].synced) continue;
-    const measurement: Record<string, number> = {};
-    if (typeof item.sensor_voltage === "number") {
-      measurement.sensor_voltage = item.sensor_voltage;
-    }
-    if (typeof item.ntu_value === "number") {
-      measurement.ntu_value = item.ntu_value;
-    }
-    if (!Object.keys(measurement).length) continue;
-
-    try {
-      const { data: updated, error } = await adminClient
-        .from("sensor_readings")
-        .update(measurement)
-        .eq("device_id", deviceId)
-        .eq("device_reading_id", item.device_reading_id)
-        .eq("data_source", "physical_sensor")
-        .eq("turbidity_value", item.turbidity_value)
-        .eq("water_status", item.water_status)
-        .eq("created_at", item.created_at)
-        .select("id")
-        .maybeSingle();
-      if (error) throw error;
-      if (!updated) {
-        results[index] = {
-          ...results[index],
-          synced: false,
-          reason: "measurement_conflict",
-        };
-      }
-    } catch (error) {
-      console.error("Offline NTU measurement update failed", {
-        code: errorCode(error),
-      });
-      results[index] = {
-        ...results[index],
-        synced: false,
-        reason: "measurement_sync_failed",
-      };
-    }
-  }
   return results;
 }
 

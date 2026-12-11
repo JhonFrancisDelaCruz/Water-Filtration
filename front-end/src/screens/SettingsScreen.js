@@ -47,7 +47,6 @@ export default function SettingsScreen({
     bleStatus,
     bleError,
     wifiOnline,
-    connectBle,
     disconnectBle,
   } = useAquasense();
   const { latest: mqttLatest, now } = useMqtt();
@@ -69,7 +68,6 @@ export default function SettingsScreen({
     : connectionMode === 'bluetooth_offline'
       ? activeActivity
       : getDeviceActivity(device, latest, now);
-  const [bleBusy, setBleBusy] = useState(false);
   const [offlineModeSaving, setOfflineModeSaving] = useState(false);
   const [offlineModeActionError, setOfflineModeActionError] = useState('');
   const [signingOut, setSigningOut] = useState(false);
@@ -216,18 +214,6 @@ export default function SettingsScreen({
       }
     } finally {
       if (profileRequestRef.current === requestId) setProfileReloadingUserId('');
-    }
-  };
-
-  const handleToggleBle = async () => {
-    setBleBusy(true);
-    try {
-      if (bleStatus === 'connected') await disconnectBle();
-      else await connectBle();
-    } catch {
-      // bleError displays any failure message.
-    } finally {
-      setBleBusy(false);
     }
   };
 
@@ -394,10 +380,8 @@ export default function SettingsScreen({
             palette={palette}
             icon="bluetooth"
             title="Bluetooth"
-            description={activeDeviceId ? 'Discover and connect to your device.' : 'Register a device before connecting.'}
-            right={<SettingsBadge palette={palette} text={bleBusy || bleStatus === 'connecting' ? 'Connecting' : bleLabel} tone={bleStatus === 'connected' ? 'green' : bleStatus === 'reconnecting' ? 'yellow' : 'info'} />}
-            onPress={() => { void handleToggleBle(); }}
-            disabled={!activeDeviceId || bleBusy || bleStatus === 'connecting' || bleStatus === 'reconnecting'}
+            description={activeDeviceId ? 'Connection status; device communication is managed automatically.' : 'Register a device to enable BLE communication.'}
+            right={<SettingsBadge palette={palette} text={bleLabel} tone={bleStatus === 'connected' ? 'green' : 'info'} />}
           />
           {bleError && bleStatus !== 'connected' ? (
             <Text accessibilityRole="alert" style={[styles.inlineError, { color: palette.danger }]}>
@@ -489,7 +473,7 @@ export default function SettingsScreen({
               onValueChange={(enabled) => { void changeOfflineMode(enabled); }}
               disabled={!user?.id || offlineModeLoading || offlineModeSaving}
               trackColor={{ false: palette.switchTrack, true: palette.accent }}
-              thumbColor={palette.brandText}
+              thumbColor={palette.switchThumb}
               accessibilityRole="switch"
               accessibilityLabel="Offline Mode"
               accessibilityState={{ checked: offlineModeEnabled, disabled: !user?.id || offlineModeLoading || offlineModeSaving }}
@@ -807,15 +791,14 @@ function DetailLine({ palette, label, value }) {
 }
 
 function SettingsBadge({ palette, text, tone = 'info', dot = true }) {
-  const badgeColors = tone === 'green'
-    ? { background: palette.successBg, foreground: palette.success, dot: palette.success }
-    : tone === 'red'
-      ? { background: palette.dangerBg, foreground: palette.danger, dot: palette.danger }
-      : tone === 'yellow'
-        ? { background: palette.warningBg, foreground: palette.warning, dot: palette.warning }
-        : { background: palette.badgeInfoBg, foreground: palette.badgeInfoText, dot: palette.badgeInfoText };
+  const emphasized = tone === 'green';
+  const badgeColors = {
+    background: palette.softSurface,
+    foreground: emphasized ? palette.textStrong : palette.mutedText,
+    dot: emphasized ? palette.textStrong : palette.mutedText,
+  };
   return (
-    <View style={[styles.badge, { backgroundColor: badgeColors.background }]}>
+    <View style={[styles.badge, { backgroundColor: badgeColors.background, borderColor: palette.border }]}>
       {dot ? <View style={[styles.badgeDot, { backgroundColor: badgeColors.dot }]} /> : null}
       <Text style={[styles.badgeText, { color: badgeColors.foreground }]}>{text}</Text>
     </View>
@@ -830,7 +813,7 @@ const styles = StyleSheet.create({
   subtitle: { fontSize: 13, lineHeight: 19, marginTop: 4 },
   section: { gap: 8 },
   sectionTitle: { fontSize: 11, lineHeight: 15, fontWeight: '700', letterSpacing: 1.1, paddingLeft: 4 },
-  group: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
+  group: { borderWidth: 1, borderRadius: 16, overflow: 'hidden' },
   settingRow: {
     minHeight: 72,
     flexDirection: 'row',
@@ -838,7 +821,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     gap: 11,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: 1,
   },
   lastRow: { borderBottomWidth: 0 },
   disabledRow: { opacity: 0.78 },
@@ -847,14 +830,14 @@ const styles = StyleSheet.create({
   settingTitle: { fontSize: 14, lineHeight: 18, fontWeight: '600' },
   settingDescription: { fontSize: 11, lineHeight: 15 },
   expandedChevron: { transform: [{ rotate: '90deg' }] },
-  expandedPanel: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 12 },
+  expandedPanel: { borderTopWidth: 1, paddingHorizontal: 14, paddingVertical: 12 },
   detailLine: {
     minHeight: 38,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: 1,
   },
   detailLabel: { fontSize: 12, flexShrink: 0 },
   detailValue: { fontSize: 12, fontWeight: '600', textAlign: 'right', flexShrink: 1 },
@@ -872,7 +855,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: 1,
   },
   preferenceText: { flex: 1 },
   offlineModeRow: { minHeight: 76, paddingHorizontal: 12, paddingVertical: 10 },
@@ -883,7 +866,7 @@ const styles = StyleSheet.create({
   themeText: { fontSize: 12, fontWeight: '600' },
   accountValue: { maxWidth: '42%', flexShrink: 1, fontSize: 11, textAlign: 'right' },
   emailDetailValue: { flex: 1, minWidth: 0 },
-  badge: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 16 },
+  badge: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 16 },
   badgeDot: { width: 5, height: 5, borderRadius: 3 },
   badgeText: { fontSize: 10, fontWeight: '700' },
   calibration: { marginTop: 10 },

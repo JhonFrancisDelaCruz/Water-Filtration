@@ -340,9 +340,6 @@ alter table public.devices enable row level security;
 alter table public.sensor_readings enable row level security;
 alter table public.filtration_cycles enable row level security;
 alter table public.alerts enable row level security;
-alter table public.aquasense_device_access_requests enable row level security;
-revoke all on public.aquasense_device_access_requests
-  from public, anon, authenticated;
 
 revoke all privileges on table
   public.devices,

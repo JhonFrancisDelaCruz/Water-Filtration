@@ -1,5 +1,6 @@
 import { filterDeviceRecords, requireDeviceId } from './deviceScope.js';
 import {
+  normalizeClarityPercentage,
   normalizeNtuValue,
   normalizeSensorVoltage,
 } from './ntuMeasurements.js';
@@ -24,20 +25,26 @@ export function mergeCachedReadings(existingRows, incomingRows, deviceId) {
   );
 
   for (const reading of filterDeviceRecords(incomingRows, scopedDeviceId)) {
-    const value = Number(reading.turbidity_value);
+    const adc = reading.turbidity_value === null || reading.turbidity_value === undefined
+      ? null
+      : Number(reading.turbidity_value);
     const sensorVoltage = reading.sensor_voltage === null || reading.sensor_voltage === undefined
       ? null
       : normalizeSensorVoltage(reading.sensor_voltage);
-    const ntuValue = reading.ntu_value === null || reading.ntu_value === undefined
+    const reportedNtu = reading.ntu_value === null || reading.ntu_value === undefined
       ? null
       : normalizeNtuValue(reading.ntu_value);
+    const ntuCalibrated = reading.ntu_calibrated === true
+      && reportedNtu !== null
+      && sensorVoltage !== null;
+    const clarityPercentage = reading.clarity_percentage === null || reading.clarity_percentage === undefined
+      ? null
+      : normalizeClarityPercentage(reading.clarity_percentage);
     if (reading.data_source !== 'physical_sensor'
-        || !Number.isInteger(value)
-        || value < 0
-        || value > 4095
+        || (adc !== null && (!Number.isInteger(adc) || adc < 0 || adc > 4095))
         || (reading.sensor_voltage !== null && reading.sensor_voltage !== undefined && sensorVoltage === null)
-        || (reading.ntu_value !== null && reading.ntu_value !== undefined && ntuValue === null)
-        || (ntuValue !== null && sensorVoltage === null)
+        || (reading.ntu_value !== null && reading.ntu_value !== undefined && reportedNtu === null)
+        || (reading.clarity_percentage !== null && reading.clarity_percentage !== undefined && clarityPercentage === null)
         || !Number.isFinite(Date.parse(reading.created_at))) {
       continue;
     }
@@ -51,9 +58,11 @@ export function mergeCachedReadings(existingRows, incomingRows, deviceId) {
       ...reading,
       id: String(reading.id || identity),
       device_id: scopedDeviceId,
-      turbidity_value: value,
+      turbidity_value: adc,
       sensor_voltage: sensorVoltage,
-      ntu_value: ntuValue,
+      ntu_value: ntuCalibrated ? reportedNtu : null,
+      ntu_calibrated: ntuCalibrated,
+      clarity_percentage: clarityPercentage,
       source_mode: 'cloud_cache',
       synced: true,
       synced_at: reading.created_at,

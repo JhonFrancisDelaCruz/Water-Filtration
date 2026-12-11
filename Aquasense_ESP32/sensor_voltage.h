@@ -20,6 +20,21 @@ inline float updateSensorVoltageEma(
     : sampleVoltage;
 }
 
+inline float clarityPercentageFromAdc(
+  int adc,
+  int clearReferenceAdc,
+  int cloudyReferenceAdc
+) {
+  if (adc < 0 || adc > 4095 || clearReferenceAdc == cloudyReferenceAdc) {
+    return NAN;
+  }
+  const float normalized = static_cast<float>(adc - cloudyReferenceAdc)
+    / static_cast<float>(clearReferenceAdc - cloudyReferenceAdc);
+  if (normalized <= 0.0f) return 0.0f;
+  if (normalized >= 1.0f) return 100.0f;
+  return normalized * 100.0f;
+}
+
 inline int medianOfThree(int first, int second, int third) {
   if (first > second) {
     const int temporary = first;

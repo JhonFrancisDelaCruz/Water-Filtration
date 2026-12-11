@@ -188,7 +188,7 @@ export default function WifiConfigScreen({ onBack }) {
         style={[styles.back, !dark && shadow, {
           backgroundColor: palette.card,
           borderColor: palette.border,
-          borderWidth: dark ? StyleSheet.hairlineWidth : 0,
+          borderWidth: 1,
           borderRadius: dark ? 14 : 20,
         }, phase === 'running' && { opacity: 0.4 }]}
       >
@@ -219,7 +219,7 @@ export default function WifiConfigScreen({ onBack }) {
             </View>
             {deviceError ? <Text style={[styles.errorText, { color: palette.danger }]}>{deviceError}</Text> : null}
             <Button
-              title={deviceBusy ? 'Connecting…' : deviceConnected ? 'Reconnect to ESP32' : 'Connect to ESP32'}
+              title={deviceBusy ? 'Finding ESP32…' : 'Start Wi-Fi Setup'}
               icon="bluetooth"
               variant={deviceConnected ? 'ghost' : 'primary'}
               disabled={deviceBusy}
@@ -423,7 +423,7 @@ const styles = StyleSheet.create({
   okCircle: { width: 108, height: 108, borderRadius: 54, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   okTitle: { fontSize: 22, fontWeight: '700', marginTop: 26 },
   okText: { fontSize: 13, lineHeight: 19, textAlign: 'center', marginTop: 6, maxWidth: 260 },
-  sumRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48, borderTopWidth: StyleSheet.hairlineWidth },
+  sumRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48, borderTopWidth: 1 },
   sumLabel: { fontSize: 14 },
   sumValue: { fontSize: 13, fontWeight: '600' },
 

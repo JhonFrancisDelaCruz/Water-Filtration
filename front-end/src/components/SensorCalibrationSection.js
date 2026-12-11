@@ -5,7 +5,7 @@ import { getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
 import { useDevice } from '../services/deviceContext';
-import { formatNtuValue, normalizeNtuValue } from '../services/ntuMeasurements';
+import { formatNtuValue, normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 import { selectLatestSensorReading } from '../services/sensorReadings';
 
 export default function SensorCalibrationSection() {
@@ -24,30 +24,28 @@ export default function SensorCalibrationSection() {
       : [activeLatest],
     now,
   );
-  const ntu = normalizeNtuValue(latest?.ntu_value);
+  const ntu = normalizeCalibratedNtuValue(latest);
 
   if (!isOwner) return null;
 
   return (
     <Card title="Turbidity Calibration" icon="sliders" style={styles.card}>
-      <Text style={[styles.label, { color: palette.mutedText }]}>LATEST FIRMWARE MEASUREMENT</Text>
+      <Text style={[styles.label, { color: palette.mutedText }]}>LATEST TURBIDITY STATUS</Text>
       <Text style={[styles.reading, { color: ntu === null ? palette.mutedText : palette.textStrong }]}>
         {formatNtuValue(ntu)}
       </Text>
       <Text style={[styles.body, { color: palette.mutedText, marginTop: 8 }]}>
-        The app displays NTU received from the ESP32 without recalculating it. Historical readings
-        without an NTU value remain unavailable.
+        {ntu === null
+          ? 'Calibration required. The firmware does not currently report a calibrated turbidity status.'
+          : 'Firmware-reported NTU is displayed without recalculation; reference-solution accuracy is unverified.'}
       </Text>
       <Text style={[styles.instructions, { color: palette.text }]}>
-        To enable NTU, measure the SEN0189 AO-to-GND output with a multimeter while the probe is
-        stable in clean or distilled water. Set TURBIDITY_V_CLEAR_VOLTS in
-        Aquasense_ESP32/config.h to that measured value and compile the firmware. The current source
-        reference is 3.72 V; verify it against the assembled sensor. TURBIDITY_CALIBRATED controls
-        Good/Poor status classification, not the NTU polynomial.
+        Verify the clean-water voltage reference against the assembled sensor before enabling NTU
+        reporting. The app does not calculate NTU from raw sensor counts or convert historical
+        readings. Known NTU reference solutions are required to validate measurement accuracy.
       </Text>
       <Text style={[styles.disclaimer, { color: palette.mutedText }]}>
-        No sample voltage is assumed for your sensor. NTU values describe turbidity and do not
-        certify drinking-water safety.
+        Turbidity is a sensor measurement and does not establish drinking-water safety.
       </Text>
     </Card>
   );

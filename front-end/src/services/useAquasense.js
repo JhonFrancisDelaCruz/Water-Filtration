@@ -70,7 +70,10 @@ import {
 } from './sensorCalibrationStorage';
 import { mergeSensorReadings } from './sensorReadings';
 import { getBleReconnectDelay, getBleReconnectStatus } from './bleConnectionPolicy';
-import { normalizeNtuValue } from './ntuMeasurements';
+import {
+  normalizeClarityPercentage,
+  normalizeCalibratedNtuValue,
+} from './ntuMeasurements';
 import { classifyDataError } from './networkErrors';
 import { getSensorAlertTransition } from './sensorAlertLifecycle';
 
@@ -92,34 +95,53 @@ function mapBleStatusCode(code) {
 }
 
 function parseBleTurbidityPayload(raw) {
-  if (!raw || typeof raw !== 'string' || !raw.startsWith('T|')) return null;
+  if (!raw || typeof raw !== 'string') return null;
+  const version2 = raw.startsWith('T2|');
+  if (!version2 && !raw.startsWith('T|')) return null;
   const parts = raw.split('|');
-  if (parts.length < 8) return null;
+  if (parts.length < (version2 ? 10 : 8)) return null;
 
-  const adcText = parts[1].trim();
-  if (!/^-?\d+$/.test(adcText)) return null;
-  const adc = Number(adcText);
+  const offset = version2 ? 0 : 1;
+  let adc = null;
+  if (!version2) {
+    const adcText = parts[1].trim();
+    if (!/^-?\d+$/.test(adcText)) return null;
+    adc = Number(adcText);
+  }
 
-  const validFlag = parts[3].trim();
+  const validFlag = parts[2 + offset].trim();
   if (validFlag !== '0' && validFlag !== '1') return null;
 
-  const spreadText = parts[4].trim();
+  const spreadText = parts[3 + offset].trim();
   if (!/^-?\d+(\.\d+)?$/.test(spreadText)) return null;
   const spread = Number(spreadText);
 
-  const epochText = parts[5].trim();
+  const epochText = parts[4 + offset].trim();
   const epoch = /^\d+$/.test(epochText) ? Number(epochText) : 0;
 
-  const statusInfo = mapBleStatusCode(parts[2].trim());
-  const readingId = parts[6] ? parts[6].trim() : '';
-  const persist = parts[7].trim() === '1';
-  const sensorVoltageText = parts[8]?.trim() || '';
+  const statusInfo = mapBleStatusCode(parts[1 + offset].trim());
+  const readingId = parts[5 + offset] ? parts[5 + offset].trim() : '';
+  const persist = parts[6 + offset].trim() === '1';
+  const sensorVoltageText = parts[7 + offset]?.trim() || '';
   const sensorVoltage = /^-?\d+(\.\d+)?$/.test(sensorVoltageText)
     ? Number(sensorVoltageText)
     : null;
-  const ntuText = parts[9]?.trim() || '';
+  const ntuText = parts[8 + offset]?.trim() || '';
   const ntuValue = /^-?\d+(\.\d+)?$/.test(ntuText)
     ? Number(ntuText)
+    : null;
+  const calibrationFlag = version2 ? parts[9].trim() : '0';
+  if (calibrationFlag !== '0' && calibrationFlag !== '1') return null;
+  const ntuCalibrated = calibrationFlag === '1'
+    && Number.isFinite(ntuValue)
+    && ntuValue >= 0
+    && ntuValue <= 3000
+    && Number.isFinite(sensorVoltage)
+    && sensorVoltage >= 0
+    && sensorVoltage <= 5;
+  const clarityText = version2 ? parts[10]?.trim() || '' : '';
+  const clarityValue = /^-?\d+(\.\d+)?$/.test(clarityText)
+    ? Number(clarityText)
     : null;
 
   const createdAt = Number.isFinite(epoch) && epoch > 1700000000
@@ -127,16 +149,16 @@ function parseBleTurbidityPayload(raw) {
     : new Date().toISOString();
 
   return {
-    adc: Number.isInteger(adc) ? adc : -1,
-    valid: validFlag === '1' && Number.isInteger(adc) && adc >= 0 && adc <= 4095,
+    adc: Number.isInteger(adc) ? adc : null,
+    valid: validFlag === '1' && (version2 || (Number.isInteger(adc) && adc >= 0 && adc <= 4095)),
     waterStatus: statusInfo.waterStatus,
     fault: statusInfo.fault,
     sensorVoltage: Number.isFinite(sensorVoltage) && sensorVoltage >= 0 && sensorVoltage <= 5
       ? sensorVoltage
       : null,
-    ntuValue: Number.isFinite(ntuValue) && ntuValue >= 0 && ntuValue <= 3000
-      ? ntuValue
-      : null,
+    ntuValue: ntuCalibrated ? ntuValue : null,
+    ntuCalibrated,
+    clarityPercentage: normalizeClarityPercentage(clarityValue),
     spread: Number.isFinite(spread) ? spread : 0,
     createdAt,
     readingId: UUID_V4_RE.test(readingId) ? readingId : '',
@@ -706,23 +728,22 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const handleIncomingTurbidity = useCallback((rawMessage) => {
     const deviceId = bleBoundDeviceIdRef.current;
     if (!deviceId || deviceId !== activeDeviceIdRef.current) return;
-    console.log(`[BLE] Decoded notification: ${rawMessage}`);
     const parsed = parseBleTurbidityPayload(rawMessage);
     if (!parsed || !mountedRef.current) return;
 
-    console.log(`[BLE] Parsed ADC: ${parsed.adc}`);
-    console.log(`[BLE] Parsed valid: ${parsed.valid}`);
     const now = Date.now();
     setNowMs(now);
     setBleLastReceivedAt(new Date(now));
     setBleHeartbeatAt(new Date(now));
     setBleSensorValid(parsed.valid);
     setBleSensorFault(parsed.fault);
-    console.log('[BLE] Monitor state updated successfully');
-
     const nextSensorAlertState = !parsed.valid
       ? 'invalid'
-      : parsed.waterStatus === 'Uncalibrated' && normalizeNtuValue(parsed.ntuValue) === null
+      : parsed.waterStatus === 'Uncalibrated' && normalizeCalibratedNtuValue({
+        ntu_value: parsed.ntuValue,
+        ntu_calibrated: parsed.ntuCalibrated,
+        clarity_percentage: parsed.clarityPercentage,
+      }) === null
         ? 'uncalibrated'
         : 'valid';
     const alertTransition = getSensorAlertTransition(sensorAlertStateRef.current, nextSensorAlertState);
@@ -749,9 +770,10 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       id: `ble:${readingId}`,
       device_reading_id: readingId,
       device_id: deviceId,
-      turbidity_value: parsed.adc,
+      turbidity_value: null,
       sensor_voltage: parsed.sensorVoltage,
       ntu_value: parsed.ntuValue,
+      ntu_calibrated: parsed.ntuCalibrated,
       water_status: parsed.waterStatus,
       created_at: parsed.createdAt,
       data_source: 'physical_sensor',
@@ -1433,17 +1455,17 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const sensorStatus = connectionMode === 'bluetooth_offline'
     ? (bleSensorValid
         ? (activeLatest?.water_status === 'Uncalibrated'
-          && normalizeNtuValue(activeLatest?.ntu_value) === null ? 'uncalibrated' : 'valid')
+          && normalizeCalibratedNtuValue(activeLatest) === null ? 'uncalibrated' : 'valid')
         : (bleSensorFault ? bleSensorFault.toLowerCase().replace(/\s+/g, '_') : 'invalid'))
     : (activeLatest
         ? (activeLatest.water_status === 'Uncalibrated'
-          && normalizeNtuValue(activeLatest.ntu_value) === null ? 'uncalibrated' : 'valid')
+          && normalizeCalibratedNtuValue(activeLatest) === null ? 'uncalibrated' : 'valid')
         : 'waiting');
 
   useEffect(() => {
     if (connectionMode !== 'wifi_online' || !activeDeviceId || !activeLatest) return;
     const uncalibrated = activeLatest?.water_status === 'Uncalibrated'
-      && normalizeNtuValue(activeLatest?.ntu_value) === null;
+      && normalizeCalibratedNtuValue(activeLatest) === null;
     const nextSensorAlertState = uncalibrated ? 'uncalibrated' : 'valid';
     const alertTransition = getSensorAlertTransition(sensorAlertStateRef.current, nextSensorAlertState);
     sensorAlertStateRef.current = alertTransition.nextState;

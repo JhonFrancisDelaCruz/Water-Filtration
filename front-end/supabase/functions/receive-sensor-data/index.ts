@@ -1,6 +1,9 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { parseNtuMeasurement } from "../_shared/ntuMeasurement.ts";
+import {
+  parseClarityMeasurement,
+  parseNtuMeasurement,
+} from "../_shared/ntuMeasurement.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -113,22 +116,18 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: "Invalid sensor data" }, 400);
     }
 
-    const turbidityValue = body.turbidity_value;
     const waterStatus = body.water_status;
     const readingId = body.reading_id;
     const recordedAt = body.recorded_at;
     const measurement = parseNtuMeasurement(
-      body.ntu,
-      body.sensor_voltage ?? body.voltage,
+      body.ntu_value,
+      body.sensor_voltage ?? body.filtered_voltage ?? body.voltage,
+      body.ntu_calibrated,
     );
+    const clarity = parseClarityMeasurement(body.clarity_percentage);
 
     // 5. Validate sensor data
     if (
-      typeof turbidityValue !== "number" ||
-      !Number.isFinite(turbidityValue) ||
-      !Number.isInteger(turbidityValue) ||
-      turbidityValue < 0 ||
-      turbidityValue > 4095 ||
       typeof waterStatus !== "string" ||
       !["Good", "Warning", "Poor", "Uncalibrated"].includes(waterStatus) ||
       typeof readingId !== "string" ||
@@ -138,7 +137,8 @@ Deno.serve(async (req) => {
         !ISO_TIMESTAMP_RE.test(recordedAt) ||
         !Number.isFinite(Date.parse(recordedAt))
       )) ||
-      measurement === null
+      measurement === null ||
+      clarity === null
     ) {
       return jsonResponse({
         error: "Invalid sensor data",
@@ -153,9 +153,11 @@ Deno.serve(async (req) => {
         device_reading_id: readingId,
         data_source: "physical_sensor",
         device_id: deviceId,
-        turbidity_value: turbidityValue,
+        turbidity_value: null,
         sensor_voltage: measurement.sensorVoltage,
         ntu_value: measurement.ntuValue,
+        ntu_calibrated: measurement.ntuCalibrated,
+        clarity_percentage: clarity.clarityPercentage,
         water_status: waterStatus,
         ...(recordedAt ? { created_at: recordedAt } : {}),
       }, { onConflict: "device_id,device_reading_id", ignoreDuplicates: true })

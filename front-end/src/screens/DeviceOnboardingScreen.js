@@ -822,7 +822,7 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 17, lineHeight: 23, fontWeight: '700' },
   note: { fontSize: 13, lineHeight: 19, marginTop: 8 },
   errorText: { fontSize: 13, lineHeight: 19, marginTop: 10 },
-  deviceRow: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12, marginTop: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  deviceRow: { borderTopWidth: 1, paddingTop: 12, marginTop: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
   deviceCopy: { flex: 1, minWidth: 0 },
   deviceName: { fontSize: 15, fontWeight: '600' },
   deviceId: { fontSize: 11, lineHeight: 16, marginTop: 3 },

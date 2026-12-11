@@ -16,10 +16,25 @@ export function normalizeNtuValue(value) {
   return ntu !== null && ntu >= 0 && ntu <= MAX_SENSOR_NTU ? ntu : null;
 }
 
+export function normalizeCalibratedNtuValue(reading) {
+  if (
+    reading?.ntu_calibrated !== true
+    || normalizeSensorVoltage(reading?.sensor_voltage) === null
+  ) return null;
+  return normalizeNtuValue(reading?.ntu_value);
+}
+
 export function normalizeSensorVoltage(value) {
   const voltage = parseFiniteValue(value);
   return voltage !== null && voltage >= 0 && voltage <= MAX_SENSOR_VOLTAGE
     ? voltage
+    : null;
+}
+
+export function normalizeClarityPercentage(value) {
+  const percentage = parseFiniteValue(value);
+  return percentage !== null && percentage >= 0 && percentage <= 100
+    ? percentage
     : null;
 }
 

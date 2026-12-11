@@ -3,9 +3,11 @@ export type JsonRecord = Record<string, unknown>;
 export type ValidReading = JsonRecord & {
   device_id: string;
   device_reading_id: string;
-  turbidity_value: number;
+  turbidity_value?: number | null;
   sensor_voltage?: number | null;
   ntu_value?: number | null;
+  ntu_calibrated?: boolean;
+  clarity_percentage?: number | null;
   water_status: string;
   created_at: string;
 };
@@ -63,18 +65,22 @@ export function isValidReading(value: unknown): value is ValidReading {
   if (!isRecord(value)) return false;
   if (!isUuid(value.device_id)
       || !isUuid(value.device_reading_id)
-      || typeof value.turbidity_value !== "number"
-      || !Number.isInteger(value.turbidity_value)
-      || value.turbidity_value < 0
-      || value.turbidity_value > 4095
       || typeof value.water_status !== "string"
       || !WATER_STATUSES.has(value.water_status)
       || !isIsoTimestamp(value.created_at)) {
     return false;
   }
 
+  const turbidityValue = value.turbidity_value;
   const sensorVoltage = value.sensor_voltage;
   const ntuValue = value.ntu_value;
+  const ntuCalibrated = value.ntu_calibrated;
+  const clarityPercentage = value.clarity_percentage;
+  const validLegacyAdc = turbidityValue === undefined || turbidityValue === null
+    || (typeof turbidityValue === "number"
+      && Number.isInteger(turbidityValue)
+      && turbidityValue >= 0
+      && turbidityValue <= 4095);
   const validVoltage = sensorVoltage === undefined || sensorVoltage === null
     || (typeof sensorVoltage === "number"
       && Number.isFinite(sensorVoltage)
@@ -85,9 +91,33 @@ export function isValidReading(value: unknown): value is ValidReading {
       && Number.isFinite(ntuValue)
       && ntuValue >= 0
       && ntuValue <= 3000);
-  return validVoltage
+  const validCalibrationFlag = ntuCalibrated === undefined
+    || typeof ntuCalibrated === "boolean";
+  const validClarity = clarityPercentage === undefined || clarityPercentage === null
+    || (typeof clarityPercentage === "number"
+      && Number.isFinite(clarityPercentage)
+      && clarityPercentage >= 0
+      && clarityPercentage <= 100);
+  return validLegacyAdc
+    && validVoltage
     && validNtu
-    && !(typeof ntuValue === "number" && typeof sensorVoltage !== "number");
+    && validCalibrationFlag
+    && validClarity
+    && !(ntuCalibrated === true
+      && (typeof ntuValue !== "number" || typeof sensorVoltage !== "number"));
+}
+
+export function prepareReadingForSync(reading: ValidReading): ValidReading {
+  const ntuCalibrated = reading.ntu_calibrated === true
+    && typeof reading.ntu_value === "number"
+    && typeof reading.sensor_voltage === "number";
+  return {
+    ...reading,
+    turbidity_value: null,
+    ntu_value: ntuCalibrated ? reading.ntu_value : null,
+    ntu_calibrated: ntuCalibrated,
+    clarity_percentage: reading.clarity_percentage ?? null,
+  };
 }
 
 function isNullableAdc(value: unknown) {

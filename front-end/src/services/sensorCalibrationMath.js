@@ -168,9 +168,9 @@ export function calculateClarityResult(rawAdc, _calibration) {
 export function getClarityStatusLabel(result) {
   switch (result?.status) {
     case 'calibrated': return 'Firmware-matched linear calibration';
-    case 'below_range': return 'Below calibration range · clamped to 0%';
+    case 'below_range': return 'Below calibration range · 1% minimum displayed';
     case 'above_range': return 'Above calibration range · clamped to 100%';
-    case 'invalid_reading': return 'Invalid ADC reading';
+    case 'invalid_reading': return 'Invalid sensor reading';
     case 'invalid_calibration': return 'Invalid calibration';
     case 'unavailable':
     default: return 'Waiting for a valid sensor reading';
@@ -179,13 +179,16 @@ export function getClarityStatusLabel(result) {
 
 export function calculateClarityDisplay(rawAdc, calibration) {
   const result = calculateClarityResult(rawAdc, calibration);
-  const barFillFlex = result.percentage ?? 0;
+  const displayPercentage = result.percentage === null
+    ? null
+    : Math.max(1, result.percentage);
+  const barFillFlex = displayPercentage ?? 0;
   return {
     ...result,
     statusLabel: getClarityStatusLabel(result),
-    percentageLabel: result.percentage === null
+    percentageLabel: displayPercentage === null
       ? '--%'
-      : `${Number(result.percentage.toFixed(2))}%`,
+      : `${Number(displayPercentage.toFixed(2))}%`,
     barFillFlex,
     barRemainingFlex: 100 - barFillFlex,
   };

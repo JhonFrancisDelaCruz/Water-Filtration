@@ -3,6 +3,7 @@ import { isSupabaseConfigured, supabase } from './supabase';
 import { useDevice } from './deviceContext';
 import { matchesDevice, normalizeDeviceId } from './deviceScope';
 import {
+  normalizeClarityPercentage,
   normalizeNtuValue,
   normalizeSensorVoltage,
 } from './ntuMeasurements';
@@ -13,11 +14,13 @@ const MAX_SEEN_IDS = 1000;
 
 function mapReading(row, deviceId) {
   if (!row || !matchesDevice(row, deviceId) || row.data_source !== 'physical_sensor') return null;
-  const value = Number(row.turbidity_value);
   const sensorVoltage = normalizeSensorVoltage(row.sensor_voltage);
-  const ntuValue = normalizeNtuValue(row.ntu_value);
+  const ntuCalibrated = row.ntu_calibrated === true
+    && sensorVoltage !== null
+    && normalizeNtuValue(row.ntu_value) !== null;
+  const ntuValue = ntuCalibrated ? normalizeNtuValue(row.ntu_value) : null;
   const timestamp = Date.parse(row.created_at);
-  if (!Number.isInteger(value) || value < 0 || value > 4095 || !Number.isFinite(timestamp)) return null;
+  if (!Number.isFinite(timestamp)) return null;
 
   const readingId = String(row.device_reading_id || row.reading_id || row.id || '');
   if (!readingId) return null;
@@ -26,8 +29,11 @@ function mapReading(row, deviceId) {
     id: `realtime:${readingId}`,
     device_reading_id: readingId,
     device_id: normalizeDeviceId(deviceId),
+    turbidity_value: null,
     sensor_voltage: sensorVoltage,
-    ntu_value: sensorVoltage === null ? null : ntuValue,
+    ntu_value: ntuValue,
+    ntu_calibrated: ntuCalibrated,
+    clarity_percentage: normalizeClarityPercentage(row.clarity_percentage),
     mode: row.mode === 'analog' || row.mode === 'digital' ? row.mode : null,
     ntu: row.mode === 'digital' ? null : row.ntu ?? null,
     voltage: row.mode === 'digital' ? null : row.voltage ?? null,

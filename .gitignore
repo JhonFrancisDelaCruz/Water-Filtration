@@ -1,2 +1,13 @@
 secrets.h
 Aquasense_ESP32/mqtt_secrets.h
+
+# Local secrets and temporary files
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+front-end/supabase/.temp/
+**/node_modules/
+**/.expo/

@@ -164,24 +164,38 @@ Deno.test("saved calibration values do not override the firmware-matched clarity
   assert(calculateRelativeClarity(1242, calibration) === 100, "the fixed clear endpoint must anchor 100 percent");
 });
 
-Deno.test("clarity percentage and horizontal bar fill update from each ADC reading", () => {
+Deno.test("clarity display stays within 1-100 percent while retaining the calibrated result", () => {
   const values = [
-    { adc: 800, expected: 0 },
+    { adc: 800, expected: 0, displayed: 1 },
     { adc: 911, expected: 25.11 },
     { adc: 1021, expected: 50 },
     { adc: 1132, expected: 75.11 },
     { adc: 1242, expected: 100 },
   ];
-  values.forEach(({ adc, expected }) => {
+  values.forEach(({ adc, expected, displayed = expected }) => {
     const display = calculateClarityDisplay(adc, {});
     assert(
       display.percentage === expected
-        && display.percentageLabel === `${expected}%`
-        && display.barFillFlex === expected
-        && display.barRemainingFlex === 100 - expected,
-      `ADC ${adc} should produce matching ${expected}% label and bar width`,
+        && display.percentageLabel === `${displayed}%`
+        && display.barFillFlex === displayed
+        && display.barRemainingFlex === 100 - displayed,
+      `ADC ${adc} should preserve ${expected}% calibrated data and display ${displayed}%`,
     );
   });
+  const belowRange = calculateClarityDisplay(0, {});
+  assert(
+    belowRange.percentage === 0
+      && belowRange.percentageLabel === '1%'
+      && belowRange.barFillFlex === 1,
+    'a valid zero-floor result must keep its raw value while displaying the required 1% minimum',
+  );
+  const invalid = calculateClarityDisplay(4096, {});
+  assert(
+    invalid.percentage === null
+      && invalid.percentageLabel === '--%'
+      && invalid.barFillFlex === 0,
+    'invalid sensor readings must remain unavailable',
+  );
   const uncalibrated = calculateClarityDisplay(null, {});
 
   assert(

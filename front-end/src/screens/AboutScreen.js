@@ -94,7 +94,7 @@ export default function AboutScreen({ onBack }) {
       </Pressable>
 
       <View style={[styles.hero, { backgroundColor: palette.brandSurface }]}>
-        <View style={[styles.logo, { backgroundColor: dark ? palette.card : '#FFFFFF' }]}>
+        <View style={[styles.logo, { backgroundColor: palette.card }]}>
           <Icon name="droplets" size={27} color={palette.primary} />
         </View>
         <Text style={[styles.appName, { color: palette.brandText }]}>AquaSense</Text>
@@ -342,11 +342,11 @@ const styles = StyleSheet.create({
   section: { gap: 9 },
   sectionTitle: { fontSize: 17, lineHeight: 23, fontWeight: '700' },
   sectionIntro: { fontSize: 12, lineHeight: 17 },
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, paddingHorizontal: 15, paddingVertical: 7 },
+  card: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 15, paddingVertical: 7 },
   body: { fontSize: 13, lineHeight: 20 },
   notice: { flexDirection: 'row', alignItems: 'flex-start', gap: 9, padding: 12, borderRadius: 12, marginTop: 3 },
   noticeText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: '500' },
-  listRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: StyleSheet.hairlineWidth },
+  listRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: 1 },
   listText: { flex: 1, fontSize: 12, lineHeight: 18 },
   workflow: { gap: 0, marginTop: 2 },
   workflowRow: { flexDirection: 'row', alignItems: 'stretch', gap: 10 },
@@ -354,26 +354,26 @@ const styles = StyleSheet.create({
   marker: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   markerText: { fontSize: 12, fontWeight: '700' },
   connector: { width: 2, flex: 1, minHeight: 12, marginVertical: 3 },
-  workflowCard: { flex: 1, borderWidth: StyleSheet.hairlineWidth, borderRadius: 13, paddingHorizontal: 13, paddingVertical: 10, marginBottom: 9 },
+  workflowCard: { flex: 1, borderWidth: 1, borderRadius: 13, paddingHorizontal: 13, paddingVertical: 10, marginBottom: 9 },
   workflowTitle: { fontSize: 12, fontWeight: '700', lineHeight: 17 },
   workflowDescription: { fontSize: 11, lineHeight: 16, marginTop: 2 },
-  featureRow: { minHeight: 49, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: StyleSheet.hairlineWidth },
+  featureRow: { minHeight: 49, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: 1 },
   featureIcon: { width: 30, height: 30, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   featureText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: '500' },
   subheading: { fontSize: 13, lineHeight: 19, fontWeight: '700', marginTop: 8, marginBottom: 8 },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, paddingBottom: 11 },
   tag: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
   tagText: { fontSize: 11, lineHeight: 15, fontWeight: '600' },
-  groupDivider: { height: StyleSheet.hairlineWidth, marginVertical: 3 },
+  groupDivider: { height: 1, marginVertical: 3 },
   people: { gap: 9 },
-  personCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 15, padding: 13 },
+  personCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderRadius: 15, padding: 13 },
   avatar: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontSize: 13, fontWeight: '700' },
   personCopy: { flex: 1 },
   personName: { fontSize: 13, lineHeight: 19, fontWeight: '700' },
   personRole: { fontSize: 11, lineHeight: 16, fontWeight: '600', marginTop: 2 },
   personDescription: { fontSize: 11, lineHeight: 16, marginTop: 5 },
-  limitation: { minHeight: 49, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  limitation: { minHeight: 49, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1 },
   creditTitle: { fontSize: 13, lineHeight: 19, fontWeight: '700', marginTop: 8 },
   creditText: { fontSize: 12, lineHeight: 18, marginTop: 3 },
 });

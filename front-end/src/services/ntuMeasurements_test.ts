@@ -1,6 +1,8 @@
 import {
   formatNtuValue,
   getTurbidityProgressWidth,
+  normalizeClarityPercentage,
+  normalizeCalibratedNtuValue,
   normalizeNtuValue,
   normalizeSensorVoltage,
 } from './ntuMeasurements.js';
@@ -28,6 +30,44 @@ Deno.test('missing, malformed, and out-of-range values are unavailable', () => {
   assert(normalizeSensorVoltage(null) === null, 'missing voltage remains unavailable');
   assert(normalizeSensorVoltage(5.01) === null, 'voltage above hardware range is invalid');
   assert(formatNtuValue(null) === '-- NTU', 'missing NTU should be shown honestly');
+});
+
+Deno.test('calibrated NTU requires an explicit calibrated firmware status', () => {
+  assert(
+    normalizeCalibratedNtuValue({
+      ntu_value: 0,
+      ntu_calibrated: true,
+      sensor_voltage: 3.72,
+    }) === 0,
+    'zero NTU remains a valid calibrated measurement',
+  );
+  assert(
+    normalizeCalibratedNtuValue({
+      ntu_value: 125.4,
+      ntu_calibrated: true,
+      sensor_voltage: 3.72,
+    }) === 125.4,
+    'valid firmware NTU is preserved only when calibration and voltage are present',
+  );
+  for (const reading of [
+    { ntu_value: 125.4, ntu_calibrated: false, sensor_voltage: 3.72 },
+    { ntu_value: 125.4 },
+    { ntu_value: null, ntu_calibrated: true, sensor_voltage: 3.72 },
+    { ntu_value: 3001, ntu_calibrated: true, sensor_voltage: 3.72 },
+    { ntu_value: 125.4, ntu_calibrated: true, sensor_voltage: null },
+  ]) {
+    assert(
+      normalizeCalibratedNtuValue(reading) === null,
+      'missing, uncalibrated, and invalid NTU values remain unavailable',
+    );
+  }
+});
+
+Deno.test('clarity percentages are validated independently from NTU', () => {
+  assert(normalizeClarityPercentage(0) === 0, 'zero percent is valid');
+  assert(normalizeClarityPercentage(100) === 100, '100 percent is valid');
+  assert(normalizeClarityPercentage(null) === null, 'missing clarity remains unavailable');
+  assert(normalizeClarityPercentage(100.1) === null, 'clarity above 100 is invalid');
 });
 
 Deno.test('measurement bar uses the received NTU value and measured responsive width', () => {

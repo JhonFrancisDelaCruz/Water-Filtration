@@ -6,15 +6,13 @@ import Header from '../components/Header';
 import Badge from '../components/Badge';
 import ConnectionBanner from '../components/ConnectionBanner';
 import NoDeviceState from '../components/NoDeviceState';
+import SensorMeasurementCards from '../components/SensorMeasurementCards';
 import TurbidityChart from '../components/TurbidityChart';
 import { getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
 import { isBackendConfigured } from '../services/supabase';
-import {
-  formatNtuValue,
-  normalizeNtuValue,
-} from '../services/ntuMeasurements';
+import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 import {
   isSensorReadingStale,
   isValidSensorReading,
@@ -26,7 +24,7 @@ function SummaryCard({ icon, label, value, badge, tone }) {
   const { dark } = useTheme();
   const palette = getColors(dark);
   return (
-    <View style={[styles.summaryCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+    <View style={[styles.summaryCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
       <Icon name={icon} size={18} color={palette.neutralText} />
       <Text style={[styles.summaryLabel, { color: palette.text }]}>{label}</Text>
       <Text style={[styles.summaryValue, { color: palette.value }]}>{value}</Text>
@@ -85,24 +83,17 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
           && isValidSensorReading(reading, nowMs)
           && timestamp <= nowMs + 60000;
       })
-      .filter((reading) => normalizeNtuValue(reading.ntu_value) !== null)
+      .filter((reading) => normalizeCalibratedNtuValue(reading) !== null)
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
       .map((reading) => ({
         id: reading.device_reading_id || reading.id,
         device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: normalizeNtuValue(reading.ntu_value),
+        value: normalizeCalibratedNtuValue(reading),
         water_status: reading.water_status,
       }));
     return actualPoints;
   }, [readings, nowMs]);
-  const ntuValue = normalizeNtuValue(latest?.ntu_value);
-  const status = ntuValue !== null
-    ? 'Firmware-reported NTU'
-    : isBleMode && !bleSensorValid && bleSensorFault
-      ? bleSensorFault
-      : latest ? 'NTU unavailable · calibration required or reading invalid' : 'Waiting for sensor data';
-
   const deviceBadgeText = isBleMode
     ? (bleSensorValid || !bleSensorFault ? 'BLE Connected' : bleSensorFault)
     : activity.isOnline
@@ -140,25 +131,8 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
     <ScrollView style={[styles.screen, { backgroundColor: palette.background }]} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
       <Header subtitle="Water Filtration Monitoring" />
       <ConnectionBanner />
-      <View style={[styles.mainCard, !dark && shadow, { backgroundColor: palette.mintCard, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
-        <Icon name="droplets" size={30} color={palette.accent} strokeWidth={1.8} />
-        <Text style={[styles.mainLabel, { color: palette.text }]}>
-          {latest ? 'Current turbidity' : 'Waiting for sensor data'}
-        </Text>
-        <Text style={[styles.mainValue, { color: ntuValue === null ? palette.mutedText : palette.value }]}>
-          {formatNtuValue(ntuValue)}
-        </Text>
-        <Badge text={status} tone={ntuValue === null ? 'yellow' : 'info'} style={styles.mainBadge} />
-        {ntuValue === null && onOpenCalibration ? (
-          <Button
-            title="Calibration guide"
-            icon="sliders"
-            variant="ghost"
-            height={40}
-            style={styles.actionButton}
-            onPress={onOpenCalibration}
-          />
-        ) : null}
+      <SensorMeasurementCards reading={latest} onOpenCalibration={onOpenCalibration} />
+      <View style={styles.readingMeta}>
         <Text style={[styles.timestamp, { color: palette.mutedText }]}>
           {latest
             ? `Last updated · ${isBleMode ? 'Bluetooth' : useCachedData ? 'Cached' : 'Live'}: ${new Date(latest.created_at).toLocaleString()}`
@@ -181,7 +155,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
         />
         <SummaryCard icon="clock" label="Last Reading" value={latest ? new Date(latest.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : loading ? 'Loading' : '--'} badge={latest ? new Date(latest.created_at).toLocaleDateString() : 'No reading'} tone={latest ? 'info' : 'red'} />
       </View>
-      <View style={[styles.chartCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+      <View style={[styles.chartCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
         <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Recent Turbidity (NTU)</Text>
         <Text style={[styles.chartSub, { color: palette.mutedText }]}>
           {isBleMode
@@ -223,13 +197,13 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
                     ? 'Could not load recent readings.'
                     : !isBackendConfigured
                       ? 'Configure Supabase to view live readings.'
-                      : 'No firmware-reported NTU readings are available. Older readings without NTU are not converted.'}
+                      : 'No calibrated NTU readings are available. Older readings without NTU remain unavailable.'}
             </Text>
           )}
         </View>
       </View>
       <Text style={[styles.chartSub, { color: palette.mutedText, textAlign: 'center', marginHorizontal: 18, marginTop: 10 }]}>
-        NTU values are calculated by the ESP32 firmware; older readings without NTU remain unavailable.
+        NTU is shown only when the firmware reports a calibrated status. Reference-solution accuracy is not established.
       </Text>
     </ScrollView>
   );
@@ -238,18 +212,14 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { paddingBottom: 96 },
-  mainCard: { marginHorizontal: 12, borderRadius: 18, paddingHorizontal: 22, paddingTop: 14, paddingBottom: 18 },
-  mainLabel: { marginTop: 14, fontSize: 13 },
-  mainValue: { fontSize: 38, fontWeight: '700', marginTop: 4 },
-  mainBadge: { alignSelf: 'flex-start', marginTop: 8, paddingHorizontal: 12, paddingVertical: 3 },
-  actionButton: { alignSelf: 'flex-start', marginTop: 10, paddingHorizontal: 12 },
-  timestamp: { fontSize: 11, marginTop: 8, lineHeight: 16 },
+  readingMeta: { marginHorizontal: 12, marginTop: 2 },
+  timestamp: { fontSize: 11, marginTop: 2, lineHeight: 16, fontVariant: ['tabular-nums'] },
   row: { flexDirection: 'row', gap: 12, marginHorizontal: 12, marginTop: 12 },
-  summaryCard: { flex: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12 },
+  summaryCard: { flex: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1 },
   summaryLabel: { marginTop: 8, fontSize: 10 },
   summaryValue: { fontSize: 15, fontWeight: '700', marginTop: 1 },
   smallBadge: { alignSelf: 'flex-start', marginTop: 4 },
-  chartCard: { marginHorizontal: 12, marginTop: 12, borderRadius: 14, padding: 14 },
+  chartCard: { marginHorizontal: 12, marginTop: 12, borderRadius: 14, padding: 14, borderWidth: 1 },
   chartTitle: { fontSize: 12, fontWeight: '600' },
   chartSub: { fontSize: 10, marginTop: 2, lineHeight: 15 },
 });

@@ -14,7 +14,7 @@ import {
 } from '../services/offlineStorage';
 import { useAquasense } from '../services/useAquasense';
 import { classifyDataError } from '../services/networkErrors';
-import { formatNtuValue, normalizeNtuValue } from '../services/ntuMeasurements';
+import { formatNtuValue, normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 import {
   isValidSensorReading,
   mergeSensorReadings,
@@ -65,7 +65,7 @@ function parseManilaDate(value, endOfDay = false) {
 }
 
 function ReadingRow({ reading, palette }) {
-  const ntu = normalizeNtuValue(reading.ntu_value);
+  const ntu = normalizeCalibratedNtuValue(reading);
   return (
     <View style={[styles.readingRow, { borderTopColor: palette.divider }]}>
       <View style={styles.readingDetails}>
@@ -251,7 +251,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
             setRecordsDeviceId(activeDeviceId);
             setRecordsQueryKey(queryKey);
             setTrendRecords(graphReadings.flatMap((reading) => {
-              const ntu = normalizeNtuValue(reading.ntu_value);
+              const ntu = normalizeCalibratedNtuValue(reading);
               return ntu === null ? [] : [{
                 id: reading.id,
                 device_reading_id: reading.device_reading_id || reading.id,
@@ -309,7 +309,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
           && time >= rangeStart
           && time <= displayEnd
           && isValidSensorReading(reading, nowMs)) {
-          const ntu = normalizeNtuValue(reading.ntu_value);
+          const ntu = normalizeCalibratedNtuValue(reading);
           if (ntu === null) return;
           const identity = String(reading.device_reading_id || reading.reading_id || reading.id);
           const existing = points.get(identity);
@@ -684,7 +684,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
       </View>
 
       {filter === 'custom' && (
-        <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+        <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
           <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Custom date range</Text>
           <View style={styles.dateFields}>
             <TextInput
@@ -721,7 +721,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
 
       {!viewAll && (
         <>
-          <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+          <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
             <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Turbidity trend</Text>
             <Text style={[styles.cardSub, { color: palette.mutedText }]}>
               {trendDescription}
@@ -748,7 +748,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
             )}
           </View>
 
-          <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+          <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
             <View style={styles.sectionHeader}>
               <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Latest 5 readings</Text>
               <Pressable onPress={toggleViewAll} accessibilityRole="button" style={styles.viewAllButton}>
@@ -773,7 +773,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
       )}
 
       {viewAll && (
-        <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+        <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
           <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Historical readings</Text>
           <Text style={[styles.cardSub, { color: palette.mutedText }]}>
             {visibleLoading
@@ -860,7 +860,7 @@ const styles = StyleSheet.create({
   sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   viewAllButton: { paddingVertical: 4, paddingLeft: 12 },
   viewAllText: { fontSize: 12, fontWeight: '700' },
-  readingRow: { minHeight: 58, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10, marginTop: 10, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  readingRow: { minHeight: 58, borderTopWidth: 1, paddingTop: 10, marginTop: 10, flexDirection: 'row', alignItems: 'center', gap: 12 },
   readingDetails: { flex: 1, gap: 7, alignItems: 'flex-start' },
   badgeGroup: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   readingDate: { fontSize: 11 },

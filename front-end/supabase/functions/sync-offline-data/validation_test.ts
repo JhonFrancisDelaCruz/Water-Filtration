@@ -3,6 +3,7 @@ import {
   isValidCycle,
   isValidReading,
   partitionBatch,
+  prepareReadingForSync,
 } from "./validation.ts";
 
 const readingId = "c0894a42-4674-4a2d-b6ad-85d33db7fe39";
@@ -38,15 +39,32 @@ Deno.test("malformed reading is isolated from valid records in the same batch", 
   assert(results[1].reason === "invalid_reading", "bad ADC value should be rejected independently");
 });
 
-Deno.test("validates optional NTU and voltage without changing raw ADC validation", () => {
+Deno.test("offline sync strips legacy ADC and uncalibrated NTU values", () => {
   const withNtu = {
     ...reading(readingId),
     sensor_voltage: 3.78,
     ntu_value: 125.4,
+    ntu_calibrated: true,
+    clarity_percentage: 72.5,
   };
-  assert(isValidReading(withNtu), "bounded firmware NTU and voltage should pass");
-  assert(isValidReading(reading(secondReadingId)), "legacy ADC-only queue records remain syncable");
+  assert(isValidReading(withNtu), "bounded calibrated NTU and voltage should pass");
+  const legacy = reading(secondReadingId);
+  assert(isValidReading(legacy), "legacy ADC-only queue records remain syncable");
+  const preparedLegacy = prepareReadingForSync(legacy);
+  assert(preparedLegacy.turbidity_value === null, "legacy ADC must not be sent to Supabase");
+  assert(preparedLegacy.ntu_value === null && preparedLegacy.ntu_calibrated === false, "legacy records must not be treated as calibrated NTU");
+  const preparedUncalibrated = prepareReadingForSync({
+    ...legacy,
+    sensor_voltage: 3.78,
+    ntu_value: 125.4,
+  });
+  assert(preparedUncalibrated.ntu_value === null, "formula-derived NTU without calibration provenance must be discarded");
+  const preparedCalibrated = prepareReadingForSync(withNtu);
+  assert(preparedCalibrated.turbidity_value === null, "calibrated NTU sync must still omit ADC");
+  assert(preparedCalibrated.ntu_value === 125.4 && preparedCalibrated.ntu_calibrated === true, "valid calibrated NTU must be preserved");
+  assert(preparedCalibrated.clarity_percentage === 72.5, "separate clarity data must be preserved");
   assert(!isValidReading({ ...withNtu, ntu_value: 3001 }), "NTU above range must be rejected");
+  assert(!isValidReading({ ...withNtu, clarity_percentage: 101 }), "clarity above range must be rejected");
   assert(!isValidReading({ ...withNtu, sensor_voltage: 5.1 }), "sensor voltage above range must be rejected");
   assert(!isValidReading({ ...withNtu, sensor_voltage: null }), "NTU without a source voltage must be rejected");
 });

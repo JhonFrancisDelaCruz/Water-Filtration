@@ -321,8 +321,7 @@ export default function AuthScreen({
         </View>
         <View style={[
           styles.card,
-          !dark && styles.cardLightShadow,
-          { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 },
+          { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 },
         ]}>
           <Text style={[styles.title, { color: palette.textStrong }]}>{title}</Text>
           <Text style={[styles.subtitle, { color: palette.mutedText }]}>{subtitle}</Text>
@@ -617,11 +616,10 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   content: { flexGrow: 1, justifyContent: 'center', padding: 18, gap: 18 },
   hero: { borderRadius: 24, minHeight: 180, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  logo: { width: 58, height: 58, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  logo: { width: 58, height: 58, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   brand: { fontSize: 26, fontWeight: '700', marginTop: 10 },
   tagline: { fontSize: 13, textAlign: 'center', marginTop: 5 },
   card: { borderRadius: 20, padding: 20 },
-  cardLightShadow: { elevation: 3, shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
   title: { fontSize: 22, fontWeight: '700' },
   subtitle: { fontSize: 13, lineHeight: 19, marginTop: 5, marginBottom: 15 },
   label: { fontSize: 13, fontWeight: '600', marginBottom: 6 },

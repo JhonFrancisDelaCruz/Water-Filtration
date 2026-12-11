@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import Icon from './Icon';
 import StatusPill from './StatusPill';
 import { getColors, shadow, useTheme } from '../constants/theme';
@@ -14,33 +14,8 @@ export default function ConnectionBanner() {
     wifiOnline,
     bleStatus,
     bleError,
-    suggestBluetooth,
-    dismissBleSuggestion,
-    connectBle,
-    disconnectBle,
     activeDeviceId,
   } = useAquasense();
-  const [busy, setBusy] = useState(false);
-
-  const handleConnectBle = async () => {
-    setBusy(true);
-    try {
-      await connectBle();
-    } catch {
-      // bleError state displays the failure reason.
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDisconnectBle = async () => {
-    setBusy(true);
-    try {
-      await disconnectBle();
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const pill = bleStatus === 'reconnecting'
     ? { text: 'Bluetooth Reconnecting', tone: 'yellow' }
@@ -66,7 +41,7 @@ export default function ConnectionBanner() {
   if (!activeDeviceId) return null;
 
   return (
-    <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+    <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
       <View style={styles.topRow}>
         <View style={styles.left}>
           <View style={[styles.iconWrap, { backgroundColor: palette.softSurface }]}>
@@ -85,7 +60,7 @@ export default function ConnectionBanner() {
                 ? 'Receiving live turbidity directly via BLE'
                 : connectionMode === 'wifi_online'
                   ? 'Monitoring via Wi-Fi, MQTT & Supabase'
-                  : 'Connect via Bluetooth when Wi-Fi is unavailable'}
+                  : 'BLE communication is managed automatically when available'}
             </Text>
           </View>
         </View>
@@ -96,45 +71,6 @@ export default function ConnectionBanner() {
         <Text style={[styles.errorText, { color: palette.danger }]}>{bleError}</Text>
       ) : null}
 
-      <View style={styles.actions}>
-        {bleStatus === 'connected' ? (
-          <Pressable
-            onPress={handleDisconnectBle}
-            disabled={busy}
-            accessibilityRole="button"
-            style={[styles.actionBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
-          >
-            <Icon name="bluetooth" size={14} color={palette.danger} />
-            <Text style={[styles.actionText, { color: palette.danger }]}>
-              {busy ? 'Disconnecting…' : 'Disconnect Bluetooth'}
-            </Text>
-          </Pressable>
-        ) : (
-          <Pressable
-            onPress={handleConnectBle}
-            disabled={busy || bleStatus === 'connecting' || bleStatus === 'reconnecting'}
-            accessibilityRole="button"
-            style={[styles.actionBtn, { backgroundColor: palette.softSurface, borderColor: palette.accent }]}
-          >
-            <Icon name="bluetooth" size={14} color={palette.link} />
-            <Text style={[styles.actionText, { color: palette.link }]}>
-              {bleStatus === 'reconnecting'
-                ? 'Reconnecting Bluetooth…'
-                : busy || bleStatus === 'connecting'
-                ? 'Connecting Bluetooth…'
-                : suggestBluetooth
-                  ? 'Wi-Fi Unavailable · Connect Bluetooth'
-                  : 'Connect Bluetooth'}
-            </Text>
-          </Pressable>
-        )}
-
-        {suggestBluetooth && bleStatus !== 'connected' ? (
-          <Pressable onPress={dismissBleSuggestion} accessibilityRole="button" style={styles.dismissBtn}>
-            <Text style={[styles.dismissText, { color: palette.mutedText }]}>Dismiss</Text>
-          </Pressable>
-        ) : null}
-      </View>
     </View>
   );
 }
@@ -178,33 +114,5 @@ const styles = StyleSheet.create({
     fontSize: 11,
     marginTop: 8,
     lineHeight: 15,
-  },
-  actions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 10,
-  },
-  actionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  actionText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  dismissBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 6,
-  },
-  dismissText: {
-    fontSize: 11,
-    fontWeight: '500',
   },
 });

@@ -59,7 +59,7 @@ export default function NoDeviceState({
 const styles = StyleSheet.create({
   container: {
     alignItems: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderRadius: 18,
     marginHorizontal: 16,
     marginTop: 24,

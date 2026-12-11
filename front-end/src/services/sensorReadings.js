@@ -1,3 +1,5 @@
+import { normalizeCalibratedNtuValue } from './ntuMeasurements.js';
+
 const MAX_ADC_VALUE = 4095;
 const MAX_FUTURE_READING_MS = 5 * 60 * 1000;
 const STALE_READING_MS = 2 * 60 * 1000;
@@ -6,14 +8,16 @@ const MAX_MERGED_READINGS = 200;
 export function isValidSensorReading(reading, nowMs = Date.now()) {
   if (!reading || (reading.data_source && reading.data_source !== 'physical_sensor')) return false;
   const rawValue = reading.turbidity_value;
-  if (rawValue === null || rawValue === undefined || String(rawValue).trim() === '') return false;
-  if (typeof rawValue !== 'number' && typeof rawValue !== 'string') return false;
-  const adc = Number(rawValue);
+  if (rawValue !== null && rawValue !== undefined) {
+    if (
+      (typeof rawValue !== 'number' && typeof rawValue !== 'string')
+      || (typeof rawValue === 'string' && rawValue.trim() === '')
+    ) return false;
+    const adc = Number(rawValue);
+    if (!Number.isInteger(adc) || adc < 0 || adc > 4095) return false;
+  }
   const timestamp = Date.parse(reading.created_at);
-  return Number.isInteger(adc)
-    && adc >= 0
-    && adc <= MAX_ADC_VALUE
-    && Number.isFinite(timestamp)
+  return Number.isFinite(timestamp)
     && timestamp <= nowMs + MAX_FUTURE_READING_MS;
 }
 
@@ -131,7 +135,9 @@ export function selectRepresentativeSensorReadings(
 }
 
 export function selectRepresentativeNtuReadings(readings, maxPoints = 60) {
-  return selectRepresentativeSensorReadings(readings, maxPoints, 'ntu_value', 3000);
+  const calibratedReadings = (Array.isArray(readings) ? readings : [])
+    .filter((reading) => normalizeCalibratedNtuValue(reading) !== null);
+  return selectRepresentativeSensorReadings(calibratedReadings, maxPoints, 'ntu_value', 3000);
 }
 
 export function isSensorReadingStale(reading, nowMs = Date.now()) {

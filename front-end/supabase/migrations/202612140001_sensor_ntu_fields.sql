@@ -31,7 +31,7 @@ end;
 $$;
 
 grant select (sensor_voltage, ntu_value)
-  on public.sensor_readings to anon, authenticated;
+  on public.sensor_readings to authenticated;
 
 comment on column public.sensor_readings.turbidity_value is
   'Raw 12-bit SEN0189 ADC reading; retained for diagnostics and historical compatibility.';

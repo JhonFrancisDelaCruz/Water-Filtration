@@ -1,6 +1,11 @@
 export type NtuMeasurement = {
   sensorVoltage: number | null;
   ntuValue: number | null;
+  ntuCalibrated: boolean;
+};
+
+export type ClarityMeasurement = {
+  clarityPercentage: number | null;
 };
 
 function isValidNumber(value: unknown, min: number, max: number): value is number {
@@ -10,30 +15,44 @@ function isValidNumber(value: unknown, min: number, max: number): value is numbe
     && value <= max;
 }
 
-function isNullableValidNumber(
-  value: unknown,
-  min: number,
-  max: number,
-): value is number | null {
-  return value === null || isValidNumber(value, min, max);
-}
-
 export function parseNtuMeasurement(
   ntu: unknown,
   sensorVoltage: unknown,
+  ntuCalibrated: unknown,
 ): NtuMeasurement | null {
-  const ntuValue = ntu === undefined || ntu === null ? null : ntu;
   const voltageValue = sensorVoltage === undefined || sensorVoltage === null
     ? null
     : sensorVoltage;
 
   if (
-    !isNullableValidNumber(ntuValue, 0, 3000)
-    || !isNullableValidNumber(voltageValue, 0, 5)
-    || (ntuValue !== null && voltageValue === null)
+    (ntuCalibrated !== undefined && typeof ntuCalibrated !== "boolean")
+    || !(voltageValue === null || isValidNumber(voltageValue, 0, 5))
   ) {
     return null;
   }
 
-  return { sensorVoltage: voltageValue, ntuValue };
+  if (ntuCalibrated !== true) {
+    return {
+      sensorVoltage: voltageValue,
+      ntuValue: null,
+      ntuCalibrated: false,
+    };
+  }
+
+  if (!isValidNumber(ntu, 0, 3000) || voltageValue === null) return null;
+  return {
+    sensorVoltage: voltageValue,
+    ntuValue: ntu,
+    ntuCalibrated: true,
+  };
+}
+
+export function parseClarityMeasurement(
+  value: unknown,
+): ClarityMeasurement | null {
+  if (value === undefined || value === null) {
+    return { clarityPercentage: null };
+  }
+  if (!isValidNumber(value, 0, 100)) return null;
+  return { clarityPercentage: value };
 }

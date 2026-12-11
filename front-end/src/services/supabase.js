@@ -11,6 +11,11 @@ const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
 export const isSupabaseConfigured = Boolean(url && anonKey);
 export const isBackendConfigured = isSupabaseConfigured;
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
+const LEGACY_READING_COLUMNS =
+  'id, device_reading_id, device_id, turbidity_value, water_status, created_at, data_source';
+const CURRENT_READING_COLUMNS =
+  'id, device_reading_id, device_id, turbidity_value, sensor_voltage, ntu_value, ntu_calibrated, clarity_percentage, water_status, created_at, data_source';
+let warnedMissingNtuSchema = false;
 
 const webSessionStorage = {
   getItem: async (key) => globalThis.sessionStorage?.getItem(key) ?? null,
@@ -41,6 +46,49 @@ export const supabase = isSupabaseConfigured
     })
   : null;
 
+function markReadingsUnconverted(readings) {
+  return (readings || []).map((reading) => ({
+    ...reading,
+    sensor_voltage: null,
+    ntu_value: null,
+    ntu_calibrated: false,
+    clarity_percentage: null,
+  }));
+}
+
+function warnMissingNtuSchema() {
+  if (warnedMissingNtuSchema) return;
+  warnedMissingNtuSchema = true;
+  console.warn(
+    '[Data] NTU storage migration is not applied; readings are shown without NTU or clarity. Apply the pending Supabase migration.',
+  );
+}
+
+async function querySensorReadings(buildQuery, preferCurrentSchema = true) {
+  if (!preferCurrentSchema) {
+    const result = await buildQuery(false);
+    return {
+      ...result,
+      data: result.error ? result.data : markReadingsUnconverted(result.data),
+      usedLegacySchema: true,
+    };
+  }
+
+  const result = await buildQuery(true);
+  if (!result.error || result.error.code !== '42703') {
+    return { ...result, usedLegacySchema: false };
+  }
+
+  const legacyResult = await buildQuery(false);
+  if (legacyResult.error) return { ...legacyResult, usedLegacySchema: true };
+  warnMissingNtuSchema();
+  return {
+    ...legacyResult,
+    data: markReadingsUnconverted(legacyResult.data),
+    usedLegacySchema: true,
+  };
+}
+
 
 export async function getDeviceSnapshot(deviceId) {
   const scopedDeviceId = requireDeviceId(deviceId);
@@ -50,13 +98,13 @@ export async function getDeviceSnapshot(deviceId) {
     supabase.functions.invoke('list-assigned-devices', {
       body: { query: scopedDeviceId },
     }),
-    supabase.from('sensor_readings')
-      .select('id, device_reading_id, device_id, turbidity_value, sensor_voltage, ntu_value, water_status, created_at, data_source')
+    querySensorReadings((includeCurrentColumns) => supabase.from('sensor_readings')
+      .select(includeCurrentColumns ? CURRENT_READING_COLUMNS : LEGACY_READING_COLUMNS)
       .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
-      .limit(100),
+      .limit(100)),
   ]);
 
   if (deviceResponse.error) throw deviceResponse.error;
@@ -87,22 +135,27 @@ export async function getReadings({ deviceId, from, to, maxRows = 5000 } = {}) {
 
   const pageSize = 1000;
   const readings = [];
+  let preferCurrentSchema = true;
 
   for (let offset = 0; ; offset += pageSize) {
-    let query = supabase.from('sensor_readings')
-      .select('id, device_id, turbidity_value, sensor_voltage, ntu_value, water_status, created_at, data_source')
-      .eq('device_id', scopedDeviceId)
-      .eq('data_source', 'physical_sensor')
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .range(offset, Math.min(offset + pageSize, maxRows) - 1);
+    const { data, error, usedLegacySchema } = await querySensorReadings((includeCurrentColumns) => {
+      let query = supabase.from('sensor_readings')
+        .select(includeCurrentColumns
+          ? 'id, device_id, turbidity_value, sensor_voltage, ntu_value, ntu_calibrated, clarity_percentage, water_status, created_at, data_source'
+          : LEGACY_READING_COLUMNS)
+        .eq('device_id', scopedDeviceId)
+        .eq('data_source', 'physical_sensor')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(offset, Math.min(offset + pageSize, maxRows) - 1);
 
-    if (from) query = query.gte('created_at', from);
-    if (to) query = query.lte('created_at', to);
-
-    const { data, error } = await query;
+      if (from) query = query.gte('created_at', from);
+      if (to) query = query.lte('created_at', to);
+      return query;
+    }, preferCurrentSchema);
     if (error) throw error;
 
+    preferCurrentSchema = !usedLegacySchema;
     readings.push(...(data || []));
     if (!data || data.length < pageSize || readings.length >= maxRows) return readings;
   }
@@ -115,18 +168,21 @@ export async function getReadingsPage({ deviceId, from, to, page = 0, pageSize =
   if (!Number.isInteger(pageSize) || pageSize < 1) throw new Error('Reading page size must be a positive integer.');
 
   const start = page * pageSize;
-  let query = supabase.from('sensor_readings')
-    .select('id, device_id, turbidity_value, sensor_voltage, ntu_value, water_status, created_at, data_source', { count: 'exact' })
-    .eq('device_id', scopedDeviceId)
-    .eq('data_source', 'physical_sensor')
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
-    .range(start, start + pageSize - 1);
+  const { data, count, error } = await querySensorReadings((includeCurrentColumns) => {
+    let query = supabase.from('sensor_readings')
+      .select(includeCurrentColumns
+        ? 'id, device_id, turbidity_value, sensor_voltage, ntu_value, ntu_calibrated, clarity_percentage, water_status, created_at, data_source'
+        : LEGACY_READING_COLUMNS, { count: 'exact' })
+      .eq('device_id', scopedDeviceId)
+      .eq('data_source', 'physical_sensor')
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(start, start + pageSize - 1);
 
-  if (from) query = query.gte('created_at', from);
-  if (to) query = query.lte('created_at', to);
-
-  const { data, count, error } = await query;
+    if (from) query = query.gte('created_at', from);
+    if (to) query = query.lte('created_at', to);
+    return query;
+  });
   if (error) throw error;
 
   return { readings: data || [], totalCount: count || 0 };
@@ -164,7 +220,7 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
   if (!supabase) throw new Error('Supabase is not configured.');
   if (!Number.isInteger(maxPoints) || maxPoints < 3) throw new Error('Graph point limit must be at least three.');
 
-  const columns = 'id, device_reading_id, ntu_value, water_status, created_at';
+  const columns = 'id, device_reading_id, ntu_value, ntu_calibrated, sensor_voltage, water_status, created_at';
   const buildQuery = (ascending, includeCount = false) => {
     let query = includeCount
       ? supabase.from('sensor_readings').select(columns, { count: 'exact' })
@@ -172,6 +228,8 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
     query = query
       .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
+      .eq('ntu_calibrated', true)
+      .not('sensor_voltage', 'is', null)
       .not('ntu_value', 'is', null)
       .gte('ntu_value', 0)
       .lte('ntu_value', 3000)
@@ -184,6 +242,10 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
 
   const pageSize = 1000;
   const { data: firstPage, count, error: firstError } = await buildQuery(true, true).range(0, pageSize - 1);
+  if (firstError?.code === '42703') {
+    warnMissingNtuSchema();
+    return [];
+  }
   if (firstError) throw firstError;
   if (!firstPage?.length || !count) return [];
   if (count <= maxPoints) return firstPage;
@@ -256,9 +318,11 @@ export async function getReadingAverages({ deviceId, from, to, interval = 'day' 
 
   for (let offset = 0; ; offset += pageSize) {
     let query = supabase.from('sensor_readings')
-      .select('ntu_value, water_status, created_at')
+      .select('ntu_value, ntu_calibrated, water_status, created_at')
       .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
+      .eq('ntu_calibrated', true)
+      .not('sensor_voltage', 'is', null)
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })
       .range(offset, offset + pageSize - 1);
@@ -267,6 +331,10 @@ export async function getReadingAverages({ deviceId, from, to, interval = 'day' 
     if (to) query = query.lte('created_at', to);
 
     const { data, error } = await query;
+    if (error?.code === '42703') {
+      warnMissingNtuSchema();
+      return [];
+    }
     if (error) throw error;
 
     for (const reading of data || []) {

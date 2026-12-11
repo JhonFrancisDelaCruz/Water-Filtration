@@ -4,7 +4,9 @@ import {
   mergeSensorReadings,
   selectLatestSensorReading,
   selectRepresentativeSensorReadings,
+  selectRepresentativeNtuReadings,
 } from "./sensorReadings.js";
+import { normalizeCalibratedNtuValue } from "./ntuMeasurements.js";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -133,4 +135,25 @@ Deno.test("sensor reading freshness distinguishes current, stale, and invalid ti
   assert(!isSensorReadingStale(recent, now), "a recent sensor reading should not be stale");
   assert(isSensorReadingStale(stale, now), "a reading older than two minutes should be marked stale");
   assert(isSensorReadingStale({ ...recent, created_at: "invalid" }, now), "invalid timestamps should be stale");
+});
+
+Deno.test("readings without legacy ADC remain visible while uncalibrated NTU stays unavailable", () => {
+  const uncalibrated = {
+    id: "new-reading",
+    device_reading_id: "new-reading",
+    data_source: "physical_sensor",
+    turbidity_value: null,
+    sensor_voltage: 3.72,
+    ntu_value: 125,
+    ntu_calibrated: false,
+    created_at: "2026-01-01T00:01:00Z",
+  };
+  assert(isValidSensorReading(uncalibrated), "a valid new sensor event must not require ADC storage");
+  assert(selectLatestSensorReading([uncalibrated], Date.parse("2026-01-01T00:02:00Z"))?.id === "new-reading", "new events without ADC should drive latest-reading status");
+  assert(normalizeCalibratedNtuValue(uncalibrated) === null, "unvalidated formula values must not display as NTU");
+  assert(selectRepresentativeNtuReadings([uncalibrated]).length === 0, "uncalibrated values must be excluded from NTU graphs");
+
+  const calibrated = { ...uncalibrated, ntu_calibrated: true };
+  assert(normalizeCalibratedNtuValue(calibrated) === 125, "explicitly calibrated NTU should remain available");
+  assert(selectRepresentativeNtuReadings([calibrated]).length === 1, "calibrated values should remain graphable");
 });
