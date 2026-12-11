@@ -57,7 +57,7 @@ Deno.serve(async (request) => {
       envelope = JSON.parse(rawEnvelope);
     } catch (parseError) {
       const normalizedEnvelope = rawEnvelope.replace(
-        /(:\\s*)undefined(?=\\s*[,}])/g,
+        /(:\s*)undefined(?=\s*[,}])/g,
         "$1null",
       );
       try {
@@ -68,7 +68,7 @@ Deno.serve(async (request) => {
     }
 
     const body = typeof envelope?.payload === "string"
-      ? JSON.parse(envelope.payload.replace(/(:\\s*)undefined(?=\\s*[,}])/g, "$1null"))
+      ? JSON.parse(envelope.payload.replace(/(:\s*)undefined(?=\s*[,}])/g, "$1null"))
       : envelope?.payload;
 
     if (!body || typeof body !== "object" || Array.isArray(body)) {
