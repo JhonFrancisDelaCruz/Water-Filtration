@@ -25,16 +25,16 @@ export function parseBleTurbidityPayload(raw) {
   const validFlag = parts[2 + offset].trim();
   if (validFlag !== '0' && validFlag !== '1') return null;
 
-  const spreadText = parts[3 + offset].trim();
+  const spreadText = version3 ? '0' : parts[3 + offset].trim();
   if (!/^-?\d+(\.\d+)?$/.test(spreadText)) return null;
   const spread = Number(spreadText);
 
-  const epochText = parts[4 + offset].trim();
+  const epochText = String(version3 ? parts[3] : parts[4 + offset]).trim();
   const epoch = /^\d+$/.test(epochText) ? Number(epochText) : 0;
 
   const statusInfo = mapBleStatusCode(parts[1 + offset].trim());
-  const readingId = parts[5 + offset] ? parts[5 + offset].trim() : '';
-  const persist = parts[6 + offset].trim() === '1';
+  const readingId = String(version3 ? parts[4] : parts[5 + offset] || '').trim();
+  const persist = String(version3 ? parts[5] : parts[6 + offset]).trim() === '1';
   const ntuText = (version3 ? parts[6] : parts[8 + offset])?.trim() || '';
   const ntuValue = /^-?\d+(\.\d+)?$/.test(ntuText)
     ? Number(ntuText)
