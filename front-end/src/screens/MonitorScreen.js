@@ -45,7 +45,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
     activeDeviceId,
     refresh,
   } = useAquasense();
-  const { readings: mqttReadings } = useMqtt();
+  const { readings: mqttReadings, status: mqttStatus } = useMqtt();
   const [nowMs, setNowMs] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const currentTimeMs = nowMs;
@@ -53,9 +53,9 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
   const useCachedData = offlineModeEnabled || connectionMode !== 'wifi_online';
   const readings = useMemo(() => {
     if (!activeDeviceId) return [];
-    if (connectionMode !== 'wifi_online' || offlineModeEnabled) return storedReadings;
+    if (isBleMode || offlineModeEnabled) return storedReadings;
     return mergeSensorReadings(storedReadings, mqttReadings);
-  }, [activeDeviceId, connectionMode, offlineModeEnabled, storedReadings, mqttReadings]);
+  }, [activeDeviceId, isBleMode, offlineModeEnabled, storedReadings, mqttReadings]);
   const latest = activeDeviceId
     ? selectLatestSensorReading(readings, currentTimeMs)
     : null;
@@ -101,10 +101,11 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
   }, [nowMs, readings]);
 
   const ntuValue = normalizeCalibratedNtuValue(latest);
+  // Realtime may be connected before the snapshot poll has refreshed device.last_seen.
+  // Treat the cloud as online when either the snapshot API or Realtime is connected;
+  // device activity is shown separately by the sensor status badge.
   const isCloudOnline = !offlineModeEnabled
-    && connectionMode === 'wifi_online'
-    && activity.isOnline
-    && wifiOnline;
+    && (connectionMode === 'wifi_online' || mqttStatus === 'connected');
   const measurementStatus = ntuValue === null
     ? 'Calibration required'
     : 'Firmware-reported NTU · accuracy unverified';
@@ -167,7 +168,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
               { backgroundColor: isCloudOnline ? palette.success : palette.inactive },
             ]} />
             <Text style={[styles.modeText, { color: isCloudOnline ? palette.success : palette.neutralText }]}>
-              {isCloudOnline ? 'Online Mode' : 'Offline Mode'}
+              {offlineModeEnabled ? 'Offline Mode' : isCloudOnline ? 'Online Mode' : loading ? 'Connecting…' : 'Waiting for Connection'}
             </Text>
           </View>
         </View>
