@@ -1,6 +1,16 @@
 # AquaSense setup and deployment runbook
 
-This runbook records local setup only. Production deployment and migrations have **not** been performed. The configured Supabase database connection was unavailable during the current audit, so the live schema and migration history remain unverified and must be checked before deployment.
+This runbook records the current setup and deployment state as of 2026-12-11.
+
+- The linked production Supabase project was inspected directly.
+- All 34 local migration filenames match the 34 recorded production migration versions; there are no local-only or remote-only migration versions.
+- The sensor measurement columns, raw-ADC-preserving offline-sync RPC, owner-only claim/RLS changes, QR claim hardening, profile cleanup, and existing-device MQTT binding are applied.
+- Active Edge Function versions: receive-sensor-data v16, receive-mqtt-sensor-data v4, and sync-offline-data v3. Other existing functions remain active at their previously deployed versions.
+- Production currently has one device, one unexpired QR claim token, one enabled MQTT binding, zero owners, and zero sensor readings. The ownerless state is intentional until the customer account completes QR/PIN claim.
+- New readings store the raw 12-bit ADC count (0–4095) in the legacy sensor_readings.turbidity_value column. Voltage, NTU, calibration status, and clarity percentage are separate fields. NTU remains unavailable until reference calibration is validated.
+- The app graph now plots the raw sensor signal using a minimum 400-count adaptive y-axis window; it labels the series generically as Signal, not ADC or NTU.
+- The cycle authorization private signing key still requires a valid Supabase Edge Function secret. The previous ADMIN_SIGNING_KEY_INVALID error cannot be cleared by code deployment alone; follow the key setup section below.
+- The Expo app has not yet been rebuilt, the firmware has not been compiled/flashed in this deployment session, and physical sensor calibration/E2E validation remain outstanding.
 
 ## Hardware requirements before wiring
 
@@ -69,7 +79,14 @@ Copy-Item Aquasense_ESP32/mqtt_secrets.h.example Aquasense_ESP32/mqtt_secrets.h
 
 Fill the ignored local `Aquasense_ESP32/secrets.h` with the Supabase Function URL, public/publishable anon key, registered device UUID and device secret. Fill `mqtt_secrets.h` (from the checked-in placeholder template) with a dedicated EMQX publisher username/password and the CA certificate downloaded from this EMQX deployment's Overview page. Keep both local files out of source control and logs. The service-role key belongs only in Supabase-managed function secrets; it must never be put in firmware or the Expo app. The tracked device-secret example is now a placeholder; rotate the device secret if the previously tracked value was ever valid, because removing it from the current file does not erase Git history.
 
-Secure BLE operation authorization needs the matching `AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX` in both the ignored local firmware `secrets.h` and the server-side Edge Function environment used by `manage-filtration-cycle`. Set it to the 128-character hexadecimal P-256 public key (`x || y`) corresponding to the private signing key configured for `authorize-ble-admin`. The `Admin` label is retained in internal protocol/function names; app authorization is Owner-only. Do not put the private key in firmware, the app, or source control. If either public-key configuration is missing or invalid, protected cycle operations fail closed.
+Secure BLE operation authorization needs a matching P-256 key pair. The private PKCS#8 PEM is used only by the authorize-ble-admin Edge Function as AQUASENSE_ADMIN_CERT_SIGNING_PRIVATE_KEY. Its 128-character hexadecimal public point (x || y) must be set as AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX in the Supabase Edge Function secrets and in the ignored local firmware Aquasense_ESP32/secrets.h. The manage-filtration-cycle function verifies certificates using the same public hex. The Admin label is retained in internal protocol/function names; app authorization is Owner-only. Never put the private key in firmware, the app, or source control. If the private PEM is invalid or the public keys do not match, protected cycle operations fail closed.
+
+If the existing private key is invalid and you intentionally need to rotate it, generate a matching pair locally from front-end:
+
+    Set-Location C:\AquaSense\front-end
+    node .\scripts\generate-admin-signing-key.mjs
+
+The script writes the private PEM and public hex to the ignored front-end/.secrets/ folder without printing the private key. Copy the full PEM into Supabase Dashboard → Edge Functions → Secrets as AQUASENSE_ADMIN_CERT_SIGNING_PRIVATE_KEY. Copy the 128-character public hex into AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX in Supabase secrets and into the AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX macro in the local ignored Aquasense_ESP32/secrets.h. Keep the pair together; do not regenerate only one side. After changing the key, rebuild and flash the firmware so it verifies certificates using the matching public key. Re-enroll the Owner BLE authorization key after the account claims the device.
 
 GPIO4, OLED GPIO8/9, and RGB GPIO5/6/7 remain unchanged. Wi-Fi credentials are provisioned over BLE and stored in Preferences; no test SSID/password is compiled into `config.h`. `analogReadMilliVolts()` supplies the ESP32-S3 calibrated millivolt reading at GPIO4; firmware multiplies that ADC-pin voltage by 1.755 once to reconstruct SEN0189 AO voltage. Verify the installed 10 kOhm + 5.1 kOhm/20 kOhm divider and confirm the GPIO4 voltage stays within ESP32-S3 limits before operation.
 
@@ -96,7 +113,7 @@ The legacy conversion shifts the filtered sensor voltage by `(4.20 - TURBIDITY_V
 
 To establish NTU calibration, measure stable sensor voltages for multiple known NTU reference solutions spanning the intended range, including a clean/zero reference, and retain the reference values, repeats, and measurement conditions. Fit and review the conversion against those measurements before explicitly enabling the firmware flag and server approval gate. Do not change the existing wiring, divider multiplier, 3.72 V reference, or coefficients without measured evidence.
 
-The app does not perform the NTU conversion. New database rows keep legacy `turbidity_value` null and store nullable `sensor_voltage`, `ntu_value`, and calibration provenance separately. Historical ADC rows are retained and are never backfilled as NTU. The local schema migrations require remote-history reconciliation and approval before deployment; their applied state could not be verified in the current audit.
+The app does not perform the NTU conversion. New database rows store the raw 12-bit ADC count in turbidity_value and store sensor_voltage, nullable ntu_value, ntu_calibrated, and clarity_percentage separately. The offline-sync RPC validates and preserves the raw ADC count. Historical ADC rows are retained and are never backfilled as NTU. These schema changes are already applied to production and match the local migration history.
 
 The BLE service and characteristic UUIDs are centralized in `config.h` and match `front-end/src/services/provisioning.js`. Wi-Fi credentials, clock updates, and filtration-cycle commands require a bonded LE Secure Connections pairing with MITM/passkey protection plus a valid signed device authorization. The device displays a newly generated passkey on its OLED during pairing; do not log or reuse it. Authorization packets are transferred in MTU-sized chunks. Credentials are never sent back in notifications. `TIME|<epoch>`, `CYCLE|<action>|<cycleId>|<operationId>`, and the `T|...` / `C|...` notification field positions remain unchanged. `ADMIN_CLEAR` is a connection-scoped internal command that clears that phone's temporary device authorization without interrupting read-only monitoring. Read-only monitoring and `PING` remain available without an authorization certificate. While connected, the Expo app sends `PING` every 15 seconds and displays the returned Wi-Fi/MQTT state; BLE readings and cycle payloads are unchanged.
 
@@ -138,7 +155,7 @@ The landing page offers **Register Device** and **Login**. Register Device creat
 
 After login, an account without a device opens Monitoring's no-device state and can still use account, appearance, and notification settings. Device registration is available from Monitoring and Settings. The registration screen supports scanning a printed one-time claim-token QR label or discovering and registering the device without a QR label. Use the provisioning service's returned QR payload; do not generate a claim QR from a public Device ID alone. The app can export the returned claim payload as a PNG or print it. A QR token is single-use, and neither it nor a Device ID replaces the authenticated ownership checks.
 
-Before a claim, the app requires a confirmed email, verifies the ESP32's identity and physical BLE pairing, and calls the server-side claim flow. The claim is atomic and refuses an already-owned device; discovery or a client-supplied Owner value does not grant ownership. Each account is limited to one device by `202612120002_one_device_per_owner.sql`; its preconditions stop the migration if an account has multiple Owner assignments or legacy non-Owner access rows exist, so those records require human review rather than automatic deletion or reassignment. The authenticated Owner alone can read device data or manage the device. Sign-out/account changes clear active in-memory device scope; the server still verifies every device assignment.
+Before a claim, the app requires a confirmed email, verifies the ESP32's identity and physical BLE pairing, and calls the server-side claim flow. The claim is atomic and refuses an already-owned device; discovery or a client-supplied Owner value does not grant ownership. Each account is limited to one device by `20261211102333_one_device_per_owner.sql`; its preconditions stop the migration if an account has multiple Owner assignments or legacy non-Owner access rows exist, so those records require human review rather than automatic deletion or reassignment. The authenticated Owner alone can read device data or manage the device. Sign-out/account changes clear active in-memory device scope; the server still verifies every device assignment.
 
 The generated QR preview and PNG export/printing use Expo modules. Rebuild the custom development client after installing these native modules before testing the updated registration screen.
 
@@ -156,7 +173,7 @@ The `sync-offline-data` Edge Function requires `SUPABASE_URL`, `SUPABASE_ANON_KE
 
 Manual filtration-cycle changes require a nearby ESP32 BLE connection. The app sends an encrypted GATT command; the ESP32 calls `manage-filtration-cycle` over verified HTTPS with its device ID and device secret. That Edge Function verifies the device-secret hash and calls database functions that are executable only by `service_role`. Operation UUIDs make retries idempotent. The app never sends or stores the device secret or service-role key.
 
-No production migrations or Edge Functions are applied by these setup steps. Review every pending migration, especially the new device-scoped RLS migration, against the live schema before applying it. The live schema could not be queried from this workspace; migration deployment is blocked until an authorized read-only schema/policy/grant preflight confirms the assumed base columns and any existing cross-device cycle references. Apply migrations in a controlled window, then deploy the Edge Functions and configure per-device MQTT bindings.
+Production migrations and the three sensor ingestion/sync Edge Functions listed at the top of this runbook have been deployed. Do not rerun them manually. Confirm the migration list still matches before any future supabase db push. The live schema could not be queried from this workspace; migration deployment is blocked until an authorized read-only schema/policy/grant preflight confirms the assumed base columns and any existing cross-device cycle references. Apply migrations in a controlled window, then deploy the Edge Functions and configure per-device MQTT bindings.
 
 Rollback must be coordinated with function versions. The migration preserves table data and does not change existing device IDs; reverting the policies to anonymous access would restore an unsafe public surface. A rollback should first stop new function deployments, restore only reviewed prior grants/policies, and retain device assignments, signing keys, bindings, and enrollment records until a separate reviewed data-retention decision. No migration or function has been deployed by this work.
 
@@ -193,7 +210,7 @@ Review `eas.json`, application identifiers, signing credentials, permissions and
 
 The function uses device id + SHA-256 of the device secret for authentication, validates UUIDv4 reading ids and ADC/status fields, and uses `(device_id, device_reading_id)` for retry idempotency. The migration adds this key to readings and alerts while preserving generated bigint row IDs. The migration must be applied before deploying this function version, or writes referencing its new columns will fail.
 
-The linked production schema was queried read-only. It currently has the `devices`, `sensor_readings`, and `alerts` columns the code expects, but has no `device_reading_id` columns or idempotency indexes. Its existing anon read policies on readings and alerts use `USING true`; the RLS migration is still pending. The Supabase migrations tracking table was not present. The CLI dry run lists both local migrations as pending. Do not apply migrations until the output is reviewed against a fresh live preflight and a production change window.
+The linked production schema was inspected. sensor_readings contains turbidity_value (raw ADC, required), sensor_voltage, ntu_value, ntu_calibrated, and clarity_percentage. The table retains device-scoped RLS. The Supabase migration tracking table is present and all 34 local migration versions match production. sync_offline_sensor_readings(uuid,jsonb) is executable only by service_role; anon and authenticated cannot call it. The production device remains ownerless until the account completes the claim flow.
 
 From `front-end`, authenticate the Supabase CLI against the intended project, then run the read-only preflight and dry run:
 
@@ -203,14 +220,14 @@ supabase db query --file supabase/preflight.sql --read-only --remote
 supabase db push --dry-run --remote
 ```
 
-Review the displayed columns, policies, indexes, target project and every pending migration name. If the live schema has changed, stop and reconcile migrations before proceeding. **Do not run the following commands until that review and production approval are complete.** The safe sequence is:
+Review the displayed columns, policies, indexes, target project and migration list. At the current deployment, no migration versions are pending. If the live schema has changed, stop and reconcile migration history before proceeding. Do not run supabase db push unless a new migration is intentionally added.
 
 ```powershell
 supabase db push --remote
 supabase functions deploy receive-sensor-data --project-ref ljpfhypcsdvodiwuxkmy
 ```
 
-Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as managed Edge Function secrets (never in the repository, frontend `.env`, firmware, or command history). Confirm the function's `verify_jwt = false` setting remains intentional because device authentication uses the device headers. Function deployment and migrations were not performed during this repository work.
+Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as managed Edge Function secrets (never in the repository, frontend `.env`, firmware, or command history). Confirm the function's `verify_jwt = false` setting remains intentional because device authentication uses the device headers. The current deployed versions are recorded in the status summary at the top of this runbook. Only deploy additional functions after reviewing their source and required environment secrets.
 
 ### Device-secret rotation
 
