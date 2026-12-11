@@ -29,20 +29,19 @@ export default function SensorCalibrationSection() {
   if (!isOwner) return null;
 
   return (
-    <Card title="Turbidity Calibration" icon="sliders" style={styles.card}>
-      <Text style={[styles.label, { color: palette.mutedText }]}>LATEST TURBIDITY STATUS</Text>
+    <Card title="Firmware NTU" icon="sliders" style={styles.card}>
+      <Text style={[styles.label, { color: palette.mutedText }]}>LATEST TURBIDITY VALUE</Text>
       <Text style={[styles.reading, { color: ntu === null ? palette.mutedText : palette.textStrong }]}>
         {formatNtuValue(ntu)}
       </Text>
       <Text style={[styles.body, { color: palette.mutedText, marginTop: 8 }]}>
         {ntu === null
-          ? 'Calibration required. The firmware does not currently report a calibrated turbidity status.'
-          : 'Firmware-reported NTU is displayed without recalculation; reference-solution accuracy is unverified.'}
+          ? 'Waiting for a valid NTU value from the ESP32 firmware.'
+          : 'This is the exact NTU value calculated by the ESP32 firmware.'}
       </Text>
       <Text style={[styles.instructions, { color: palette.text }]}>
-        Verify the clean-water voltage reference against the assembled sensor before enabling NTU
-        reporting. The app does not calculate NTU from raw sensor counts or convert historical
-        readings. Known NTU reference solutions are required to validate measurement accuracy.
+        The ESP32 performs the sensor conversion. The app does not receive ADC or voltage values and never
+        recalculates NTU. Validate the firmware's NTU formula with known reference solutions.
       </Text>
       <Text style={[styles.disclaimer, { color: palette.mutedText }]}>
         Turbidity is a sensor measurement and does not establish drinking-water safety.
