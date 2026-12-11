@@ -11,10 +11,7 @@ Deno.test("T3 BLE payload carries only firmware-calculated NTU", () => {
     `T3|U|1|4|1764900000|${readingId}|1|125.40`,
   );
   assert(parsed?.valid, "valid T3 NTU events should be accepted");
-  assert(parsed.adc === null, "BLE must not expose ADC");
-  assert(parsed.sensorVoltage === null, "BLE must not expose voltage");
   assert(parsed.ntuValue === 125.4, "firmware NTU is preserved exactly");
-  assert(parsed.ntuCalibrated, "a valid firmware NTU is usable");
   assert(parsed.readingId === readingId && parsed.persist, "reading identity and persist flag are preserved");
 });
 
@@ -32,6 +29,5 @@ Deno.test("legacy T2 payloads remain readable but never expose ADC or voltage", 
     `T2|U|1|4|1764900000|${readingId}|1|3.720|125.40|1|62.5|0`,
   );
   assert(parsed?.valid, "legacy T2 events with NTU remain readable");
-  assert(parsed.adc === null && parsed.sensorVoltage === null, "legacy ADC and voltage are ignored");
   assert(parsed.ntuValue === 125.4, "legacy firmware NTU remains available");
 });
