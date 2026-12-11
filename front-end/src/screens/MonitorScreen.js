@@ -107,7 +107,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
     && wifiOnline;
   const measurementStatus = ntuValue === null
     ? 'Calibration required'
-    : 'Relative sensor signal · accuracy unverified';
+    : 'Firmware-reported NTU · accuracy unverified';
 
   const retryReading = async () => {
     if (retrying) return;
