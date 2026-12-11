@@ -183,8 +183,8 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
             <TurbidityChart
               key={activeDeviceId}
               data={chartData}
-              unit="Signal"
-              maxValue={4095}
+              unit="NTU"
+              maxValue={3000}
               maxGapMs={30000}
             />
           ) : (
@@ -197,7 +197,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
                     ? 'Could not load recent readings.'
                     : !isBackendConfigured
                       ? 'Configure Supabase to view live readings.'
-                      : 'Waiting for valid sensor signal readings.'}
+                      : 'Waiting for valid NTU readings.'}
             </Text>
           )}
         </View>
