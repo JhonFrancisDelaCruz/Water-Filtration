@@ -13,7 +13,7 @@ import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
 import { isBackendConfigured } from '../services/supabase';
 import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
-import { normalizeAdcValue } from '../services/sensorCalibrationMath';
+import { normalizeNtuValue } from '../services/ntuMeasurements';
 import {
   isSensorReadingStale,
   isValidSensorReading,
@@ -88,13 +88,13 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
           && isValidSensorReading(reading, nowMs)
           && timestamp <= nowMs + 60000;
       })
-      .filter((reading) => normalizeAdcValue(reading.turbidity_value) !== null)
+      .filter((reading) => normalizeNtuValue(reading.ntu_value) !== null)
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
       .map((reading) => ({
         id: reading.device_reading_id || reading.id,
         device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: normalizeAdcValue(reading.turbidity_value),
+        value: normalizeNtuValue(reading.ntu_value),
         water_status: reading.water_status,
       }));
     return actualPoints;
