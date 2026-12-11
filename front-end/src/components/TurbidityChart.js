@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 import Svg, {
   Circle,
   Line,
@@ -14,7 +14,6 @@ const HEIGHT = 220;
 const PAD = { left: 44, right: 12, top: 20, bottom: 34 };
 const SIGNAL_MIN = 0;
 const SIGNAL_MAX = 4095;
-const MIN_SIGNAL_SPAN = 400;
 const POINT_SPACING = 40;
 const LATEST_EDGE_THRESHOLD = 20;
 const TIME_ZONE = 'Asia/Manila';
