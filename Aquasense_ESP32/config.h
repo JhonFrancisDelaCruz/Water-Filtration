@@ -17,8 +17,11 @@
 // 10 kOhm and 5.1 kOhm in series from sensor AO to GPIO4; 20 kOhm from GPIO4 to GND.
 // The sensor-output to ADC-input multiplier is (10k + 5.1k + 20k) / 20k = 1.755.
 #define TURBIDITY_DIVIDER_MULTIPLIER 1.755f
-// Set to the measured SEN0189 clean-water AO voltage (volts).
-#define TURBIDITY_V_CLEAR_VOLTS 3.72f
+// Mean of your clean-water readings: 3.90V, 3.91V, 3.92V.
+// This is the firmware's clean-water reference for the NTU voltage correction.
+#define TURBIDITY_V_CLEAR_VOLTS 3.91f
+#define TURBIDITY_GOOD_MIN_VOLTS 3.90f
+#define TURBIDITY_POOR_MAX_VOLTS 3.74f
 #define CLARITY_CLEAR_REFERENCE_ADC 1242
 #define CLARITY_CLOUDY_REFERENCE_ADC 800
 
