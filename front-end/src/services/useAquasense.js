@@ -71,10 +71,7 @@ import {
 import { mergeSensorReadings } from './sensorReadings';
 import { parseBleTurbidityPayload } from './bleTurbidityPayload';
 import { getBleReconnectDelay, getBleReconnectStatus } from './bleConnectionPolicy';
-import {
-  normalizeClarityPercentage,
-  normalizeCalibratedNtuValue,
-} from './ntuMeasurements';
+import { normalizeCalibratedNtuValue } from './ntuMeasurements';
 import { classifyDataError } from './networkErrors';
 import { getSensorAlertTransition } from './sensorAlertLifecycle';
 
@@ -657,10 +654,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     setBleSensorFault(parsed.fault);
     const nextSensorAlertState = !parsed.valid
       ? 'invalid'
-      : parsed.waterStatus === 'Uncalibrated' && normalizeCalibratedNtuValue({
-        ntu_value: parsed.ntuValue,
-        ntu_calibrated: parsed.ntuCalibrated,
-      }) === null
+      : parsed.ntuValue === null
         ? 'uncalibrated'
         : 'valid';
     const alertTransition = getSensorAlertTransition(sensorAlertStateRef.current, nextSensorAlertState);
