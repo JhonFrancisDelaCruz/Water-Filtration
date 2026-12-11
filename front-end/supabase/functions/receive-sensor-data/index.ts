@@ -3,7 +3,6 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   parseClarityMeasurement,
   parseNtuMeasurement,
-  parseTurbidityAdc,
 } from "../_shared/ntuMeasurement.ts";
 
 const supabase = createClient(
@@ -120,12 +119,7 @@ Deno.serve(async (req) => {
     const waterStatus = body.water_status;
     const readingId = body.reading_id;
     const recordedAt = body.recorded_at;
-    const measurement = parseNtuMeasurement(
-      body.ntu_value,
-      body.sensor_voltage ?? body.filtered_voltage ?? body.voltage,
-      body.ntu_calibrated,
-    );
-    const turbidityAdc = parseTurbidityAdc(body.turbidity_value, body.raw_adc);
+    const measurement = parseNtuMeasurement(body.ntu_value);
     const clarity = parseClarityMeasurement(body.clarity_percentage);
 
     // 5. Validate sensor data
@@ -140,7 +134,6 @@ Deno.serve(async (req) => {
         !Number.isFinite(Date.parse(recordedAt))
       )) ||
       measurement === null ||
-      turbidityAdc === null ||
       clarity === null
     ) {
       return jsonResponse({
@@ -156,10 +149,11 @@ Deno.serve(async (req) => {
         device_reading_id: readingId,
         data_source: "physical_sensor",
         device_id: deviceId,
-        turbidity_value: turbidityAdc,
-        sensor_voltage: measurement.sensorVoltage,
+        // Compatibility only: this column now mirrors rounded firmware NTU, never ADC.
+        turbidity_value: Math.round(measurement.ntuValue),
+        sensor_voltage: null,
         ntu_value: measurement.ntuValue,
-        ntu_calibrated: measurement.ntuCalibrated,
+        ntu_calibrated: true,
         clarity_percentage: clarity.clarityPercentage,
         water_status: waterStatus,
         ...(recordedAt ? { created_at: recordedAt } : {}),
