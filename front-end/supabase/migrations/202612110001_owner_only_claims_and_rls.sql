@@ -299,6 +299,8 @@ begin
         'aquasense_viewer_device_read_anon',
         'aquasense_assigned_devices_read',
         'aquasense_owner_device_read',
+        'aquasense_owner_devices_read',
+        'aquasense_owner_devices_update',
         'aquasense_owner_admin_total_cycles_update'
       ])
       when 'sensor_readings' then policy_row.policyname = any (array[
