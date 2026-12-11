@@ -305,7 +305,7 @@ void notifyBleMode();
 void checkWiFiConnection();
 void readTurbiditySensor();
 void filterSensorReadings();
-const char* classifyWaterQuality(int adc);
+const char* classifyWaterQuality(float sensorVoltage);
 bool isUuidV4(const String& value);
 bool isHexField(const String& value, size_t expectedLength);
 bool isCompleteQueueRecord(const String& payload);
@@ -2626,7 +2626,7 @@ void filterSensorReadings() {
     latestValid = stableWindowCount >= TURBIDITY_STABILITY_WINDOWS;
     if (latestValid) {
       invalidWhy = "OK";
-      latestStatusStr = classifyWaterQuality(latestAdc);
+      latestStatusStr = classifyWaterQuality(latestFilteredSensorV);
     } else {
       invalidWhy = "STABILIZING";
       latestStatusStr = "STABILIZING";
@@ -2659,17 +2659,13 @@ void filterSensorReadings() {
 
 // ===================== CLASSIFICATION =====================
 
-const char* classifyWaterQuality(int adc) {
+const char* classifyWaterQuality(float sensorVoltage) {
   if (!latestValid) return invalidWhy;
-  if (!TURBIDITY_CALIBRATED) return "Uncalibrated";
-  if (TURBIDITY_ADC_HIGHER_IS_CLEARER) {
-    if (adc >= TURBIDITY_GOOD_LIMIT_ADC) return "Good";
-    if (adc <= TURBIDITY_POOR_LIMIT_ADC) return "Poor";
-  } else {
-    if (adc <= TURBIDITY_GOOD_LIMIT_ADC) return "Good";
-    if (adc >= TURBIDITY_POOR_LIMIT_ADC) return "Poor";
-  }
-  return "Warning";
+  if (!std::isfinite(sensorVoltage)) return "Uncalibrated";
+  // Relative status bands based on the user's measured sensor-voltage samples.
+  if (sensorVoltage >= TURBIDITY_GOOD_MIN_VOLTS) return "Good";
+  if (sensorVoltage > TURBIDITY_POOR_MAX_VOLTS) return "Warning";
+  return "Poor";
 }
 
 // ===================== OLED =====================
@@ -2786,7 +2782,7 @@ void handleSendSchedule() {
       } else if (!storageOk) {
       } else if (enqueueReading(latestPersistReadingId, latestPersistEpoch)) {
         Serial.printf("[QUEUE] Captured sensor reading (%s) for later MQTT delivery\n",
-                      classifyWaterQuality(latestAdc));
+                      classifyWaterQuality(latestFilteredSensorV));
       } else {
       }
     }
