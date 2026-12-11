@@ -267,6 +267,7 @@ float latestFilteredSensorV = NAN;
 float latestEmaStepV = NAN;
 float latestRawNtu = NAN;      // calculated from the unfiltered window-average voltage
 float latestNtu = NAN;         // calculated from the filtered sensor voltage
+float latestClarityPercentage = NAN; // firmware-calculated clarity percentage from ADC references
 bool  latestValid = false;
 const char* invalidWhy = "Starting";
 const char* latestStatusStr = "Starting";
