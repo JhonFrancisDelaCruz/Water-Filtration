@@ -2818,7 +2818,9 @@ void updateOLED() {
   display.setTextSize(1);
   display.setCursor(0, 48);
   if (latestValid) {
-    display.printf("Water: %s", latestStatusStr);
+    const char* displayWaterStatus =
+      !strcmp(latestStatusStr, "Uncalibrated") ? "Not set" : latestStatusStr;
+    display.printf("Water: %s", displayWaterStatus);
   } else if (!strcmp(latestStatusStr, "STABILIZING")) {
     display.print("STABILIZING");
   } else {
