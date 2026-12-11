@@ -1,7 +1,7 @@
 begin;
 
 create table if not exists public.profiles (
-  user_id uuid primary key references auth.users(id) on delete cascade,
+  id uuid primary key references auth.users(id) on delete cascade,
   full_name text,
   username text,
   created_at timestamptz not null default now(),
@@ -16,7 +16,7 @@ create unique index if not exists aquasense_profiles_username_unique
   on public.profiles (lower(username))
   where username is not null;
 
-insert into public.profiles (user_id, full_name, username)
+insert into public.profiles (id, full_name, username)
 select
   u.id,
   nullif(left(btrim(coalesce(
@@ -26,7 +26,7 @@ select
   )), 80), ''),
   null
 from auth.users u
-on conflict (user_id) do nothing;
+on conflict (id) do nothing;
 
 create or replace function public.aquasense_create_profile_for_auth_user()
 returns trigger
@@ -55,7 +55,7 @@ begin
     raise exception using errcode = '22023', message = 'profile_username_invalid';
   end if;
 
-  insert into public.profiles (user_id, full_name, username)
+  insert into public.profiles (id, full_name, username)
   values (new.id, profile_full_name, profile_username);
   return new;
 end;
@@ -89,17 +89,17 @@ grant select, insert, update on public.profiles to authenticated;
 drop policy if exists aquasense_profiles_select_own on public.profiles;
 create policy aquasense_profiles_select_own
   on public.profiles for select to authenticated
-  using (user_id = auth.uid());
+  using (id = auth.uid());
 
 drop policy if exists aquasense_profiles_insert_own on public.profiles;
 create policy aquasense_profiles_insert_own
   on public.profiles for insert to authenticated
-  with check (user_id = auth.uid());
+  with check (id = auth.uid());
 
 drop policy if exists aquasense_profiles_update_own on public.profiles;
 create policy aquasense_profiles_update_own
   on public.profiles for update to authenticated
-  using (user_id = auth.uid())
+  using (id = auth.uid())
   with check (user_id = auth.uid());
 
 revoke all on function public.aquasense_create_profile_for_auth_user()
