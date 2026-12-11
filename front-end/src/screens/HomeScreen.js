@@ -12,7 +12,7 @@ import { getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
 import { isBackendConfigured } from '../services/supabase';
-import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
+import { normalizeAdcValue } from '../services/sensorCalibrationMath';
 import {
   isSensorReadingStale,
   isValidSensorReading,
@@ -83,13 +83,13 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
           && isValidSensorReading(reading, nowMs)
           && timestamp <= nowMs + 60000;
       })
-      .filter((reading) => normalizeCalibratedNtuValue(reading) !== null)
+      .filter((reading) => normalizeAdcValue(reading.turbidity_value) !== null)
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
       .map((reading) => ({
         id: reading.device_reading_id || reading.id,
         device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: normalizeCalibratedNtuValue(reading),
+        value: normalizeAdcValue(reading.turbidity_value),
         water_status: reading.water_status,
       }));
     return actualPoints;
@@ -156,7 +156,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
         <SummaryCard icon="clock" label="Last Reading" value={latest ? new Date(latest.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : loading ? 'Loading' : '--'} badge={latest ? new Date(latest.created_at).toLocaleDateString() : 'No reading'} tone={latest ? 'info' : 'red'} />
       </View>
       <View style={[styles.chartCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
-        <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Recent Turbidity (NTU)</Text>
+        <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Recent Sensor Signal</Text>
         <Text style={[styles.chartSub, { color: palette.mutedText }]}>
           {isBleMode
             ? `${graphReadingAge} sensor readings · ${chartData.length} points`
@@ -183,8 +183,8 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
             <TurbidityChart
               key={activeDeviceId}
               data={chartData}
-              unit="NTU"
-              maxValue={3000}
+              unit="Signal"
+              maxValue={4095}
               maxGapMs={30000}
             />
           ) : (
@@ -197,7 +197,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
                     ? 'Could not load recent readings.'
                     : !isBackendConfigured
                       ? 'Configure Supabase to view live readings.'
-                      : 'No calibrated NTU readings are available. Older readings without NTU remain unavailable.'}
+                      : 'Waiting for valid sensor signal readings.'}
             </Text>
           )}
         </View>
