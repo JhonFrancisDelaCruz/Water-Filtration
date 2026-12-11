@@ -738,6 +738,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
                 data={trendData}
                 unit="NTU"
                 maxValue={3000}
+                lineColor="#2563EB"
               />
             ) : visibleError ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>This trend could not be loaded. Retry above.</Text>
