@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { isSupabaseConfigured, supabase } from './supabase';
 import { useDevice } from './deviceContext';
 import { matchesDevice, normalizeDeviceId } from './deviceScope';
-import { normalizeNtuValue } from './ntuMeasurements';
+import { normalizeClarityPercentage, normalizeNtuValue } from './ntuMeasurements';
 
 const MqttContext = createContext(null);
 const MAX_LIVE_READINGS = 240;
@@ -23,6 +23,7 @@ function mapReading(row, deviceId) {
     device_reading_id: readingId,
     device_id: normalizeDeviceId(deviceId),
     ntu_value: ntuValue,
+    clarity_percentage: normalizeClarityPercentage(row.clarity_percentage),
     mode: row.mode === 'analog' || row.mode === 'digital' ? row.mode : null,
     ntu: row.mode === 'digital' ? null : row.ntu ?? null,
     voltage: row.mode === 'digital' ? null : row.voltage ?? null,
