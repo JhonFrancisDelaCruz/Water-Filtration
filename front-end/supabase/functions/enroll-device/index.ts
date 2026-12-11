@@ -1,8 +1,14 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import {
-  isExistingDeviceOwner,
-  isUuid,
-} from "../_shared/deviceAuthorization.ts";
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function isExistingDeviceOwner(ownerUserId: unknown, authenticatedUserId: unknown): boolean {
+  return typeof ownerUserId === "string" &&
+    typeof authenticatedUserId === "string" &&
+    ownerUserId.toLowerCase() === authenticatedUserId.toLowerCase();
+}
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY") || "";
