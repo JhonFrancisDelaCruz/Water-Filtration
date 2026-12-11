@@ -49,10 +49,7 @@ export const supabase = isSupabaseConfigured
 function markReadingsUnconverted(readings) {
   return (readings || []).map((reading) => ({
     ...reading,
-    sensor_voltage: null,
     ntu_value: null,
-    ntu_calibrated: false,
-    clarity_percentage: null,
   }));
 }
 
