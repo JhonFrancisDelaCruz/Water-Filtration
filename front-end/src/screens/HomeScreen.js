@@ -185,7 +185,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
               data={chartData}
               unit="NTU"
               maxValue={3000}
-              maxGapMs={30000}
+              lineColor="#16A34A"
             />
           ) : (
             <Text style={[styles.chartSub, { color: palette.mutedText }]}>
