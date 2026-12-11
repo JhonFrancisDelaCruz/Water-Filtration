@@ -8,7 +8,7 @@ const readingId = "c0894a42-4674-4a2d-b6ad-85d33db7fe39";
 
 Deno.test("T3 BLE payload carries only firmware-calculated NTU", () => {
   const parsed = parseBleTurbidityPayload(
-    `T3|U|1|4|1764900000|${readingId}|1|125.40`,
+    `T3|U|1|1764900000|${readingId}|1|125.40`,
   );
   assert(parsed?.valid, "valid T3 NTU events should be accepted");
   assert(parsed.ntuValue === 125.4, "firmware NTU is preserved exactly");
@@ -18,7 +18,7 @@ Deno.test("T3 BLE payload carries only firmware-calculated NTU", () => {
 Deno.test("T3 rejects missing, malformed, and out-of-range NTU values", () => {
   for (const value of ["null", "NaN", "-1", "3001", "bad"]) {
     assert(
-      parseBleTurbidityPayload(`T3|U|1|4|1764900000|${readingId}|1|${value}`) === null,
+      parseBleTurbidityPayload(`T3|U|1|1764900000|${readingId}|1|${value}`) === null,
       `invalid NTU ${value} must be rejected`,
     );
   }
