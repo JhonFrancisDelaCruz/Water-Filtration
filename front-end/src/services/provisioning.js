@@ -363,7 +363,9 @@ export async function connectDevice(isCancelled = () => false, targetDeviceId = 
               ...(scanMode ? { androidScanMode: scanMode } : {}),
             },
             (device) => {
-              if (done) return;
+              // BLE scan callbacks can occasionally deliver a null/empty result on Android.
+              // Ignore malformed callbacks instead of dereferencing device.id.
+              if (done || !device?.id) return;
               if (targetDeviceId ? device.id === targetDeviceId : matchesAquaSenseDevice(device)) {
                 done = true;
                 cleanup();
