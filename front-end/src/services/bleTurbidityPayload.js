@@ -1,7 +1,3 @@
-import {
-  normalizeClarityPercentage,
-} from './ntuMeasurements.js';
-
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function mapBleStatusCode(code) {
@@ -49,24 +45,16 @@ export function parseBleTurbidityPayload(raw) {
     && Number.isFinite(ntuValue)
     && ntuValue >= 0
     && ntuValue <= 3000;
-  const clarityText = version3 ? '' : version2 ? parts[10]?.trim() || '' : '';
-  const clarityValue = /^-?\d+(\.\d+)?$/.test(clarityText)
-    ? Number(clarityText)
-    : null;
 
   const createdAt = Number.isFinite(epoch) && epoch > 1700000000
     ? new Date(epoch * 1000).toISOString()
     : new Date().toISOString();
 
   return {
-    adc: null,
     valid: validFlag === '1' && ntuCalibrated,
     waterStatus: statusInfo.waterStatus,
     fault: statusInfo.fault,
-    sensorVoltage: null,
     ntuValue: ntuCalibrated ? ntuValue : null,
-    ntuCalibrated,
-    clarityPercentage: normalizeClarityPercentage(clarityValue),
     spread: Number.isFinite(spread) ? spread : 0,
     createdAt,
     readingId: UUID_V4_RE.test(readingId) ? readingId : '',
