@@ -5,77 +5,17 @@ import Icon from './Icon';
 import { getColors, useTheme } from '../constants/theme';
 import {
   formatNtuValue,
-  normalizeClarityPercentage,
   normalizeCalibratedNtuValue,
 } from '../services/ntuMeasurements';
-
-function MeasurementCard({ children, style, palette }) {
-  return (
-    <View style={[
-      styles.card,
-      style,
-      { backgroundColor: palette.card, borderColor: palette.border },
-    ]}>
-      {children}
-    </View>
-  );
-}
 
 export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
   const { dark } = useTheme();
   const palette = getColors(dark);
-  const clarity = normalizeClarityPercentage(reading?.clarity_percentage);
-  const displayClarity = clarity === null ? null : Math.max(1, clarity);
   const ntu = normalizeCalibratedNtuValue(reading);
 
   return (
     <View style={styles.stack}>
-      <MeasurementCard palette={palette}>
-        <View style={styles.heading}>
-          <View style={[styles.iconWrap, { backgroundColor: palette.softSurface }]}>
-            <Icon name="droplets" size={18} color={palette.textStrong} strokeWidth={1.8} />
-          </View>
-          <View style={styles.headingCopy}>
-            <Text style={[styles.title, { color: palette.textStrong }]}>Water Clarity</Text>
-            <Text style={[styles.unit, { color: palette.mutedText }]}>RELATIVE REFERENCE SCALE</Text>
-          </View>
-        </View>
-        <Text
-          accessibilityLabel={clarity === null
-            ? 'Water clarity unavailable'
-            : `Water clarity ${displayClarity.toFixed(0)}%`}
-          style={[styles.clarityValue, { color: clarity === null ? palette.mutedText : palette.textStrong }]}
-        >
-          {displayClarity === null ? '--%' : `${displayClarity.toFixed(0)}%`}
-        </Text>
-        <View
-          accessibilityRole="progressbar"
-          accessibilityLabel="Relative water clarity"
-          accessibilityValue={clarity === null
-            ? { min: 1, max: 100 }
-            : { min: 1, max: 100, now: displayClarity }}
-          style={[styles.track, { backgroundColor: palette.trackBg }]}
-        >
-          {clarity !== null ? (
-            <View
-              style={[
-                styles.fill,
-                {
-                  width: `${displayClarity}%`,
-                  backgroundColor: palette.primary,
-                },
-              ]}
-            />
-          ) : null}
-        </View>
-        <Text style={[styles.caption, { color: palette.mutedText }]}>
-          {clarity === null
-            ? 'Waiting for a valid sensor reading'
-            : 'Firmware-reported relative clarity; not an NTU conversion or safety assessment.'}
-        </Text>
-      </MeasurementCard>
-
-      <MeasurementCard palette={palette}>
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <View style={styles.heading}>
           <View style={[styles.iconWrap, { backgroundColor: palette.softSurface }]}>
             <Icon name="activity" size={18} color={palette.textStrong} strokeWidth={1.8} />
@@ -86,15 +26,15 @@ export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
           </View>
         </View>
         <Text
-          accessibilityLabel={ntu === null ? 'Turbidity unavailable; calibration required' : `${formatNtuValue(ntu)}, firmware-reported`}
+          accessibilityLabel={ntu === null ? 'Turbidity unavailable' : formatNtuValue(ntu)}
           style={[styles.ntuValue, { color: ntu === null ? palette.mutedText : palette.textStrong }]}
         >
           {formatNtuValue(ntu)}
         </Text>
         <Text style={[styles.caption, { color: palette.mutedText }]}>
           {ntu === null
-            ? 'Calibration required'
-            : 'Firmware-reported; reference-solution accuracy is unverified.'}
+            ? 'Waiting for a valid NTU value from the ESP32'
+            : 'Calculated by the ESP32 firmware.'}
         </Text>
         {ntu === null && onOpenCalibration ? (
           <Button
@@ -106,7 +46,7 @@ export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
             onPress={onOpenCalibration}
           />
         ) : null}
-      </MeasurementCard>
+      </View>
     </View>
   );
 }
@@ -119,10 +59,7 @@ const styles = StyleSheet.create({
   headingCopy: { flex: 1, gap: 2 },
   title: { fontSize: 14, fontWeight: '700' },
   unit: { fontSize: 9, fontWeight: '600', letterSpacing: 0.8 },
-  clarityValue: { fontSize: 34, lineHeight: 40, fontWeight: '700', marginTop: 16, fontVariant: ['tabular-nums'] },
   ntuValue: { fontSize: 28, lineHeight: 36, fontWeight: '700', marginTop: 16, fontVariant: ['tabular-nums'] },
-  track: { height: 5, borderRadius: 3, overflow: 'hidden', marginTop: 10 },
-  fill: { height: '100%', borderRadius: 3 },
   caption: { fontSize: 11, lineHeight: 16, marginTop: 8 },
   calibrationButton: { marginTop: 10 },
 });
