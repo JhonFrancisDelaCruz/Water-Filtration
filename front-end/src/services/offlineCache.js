@@ -38,6 +38,7 @@ export function mergeCachedReadings(existingRows, incomingRows, deviceId) {
       device_reading_id: identity,
       device_id: scopedDeviceId,
       ntu_value: ntu,
+      clarity_percentage: reading.clarity_percentage ?? null,
       water_status: reading.water_status || 'Uncalibrated',
       created_at: reading.created_at,
       data_source: 'physical_sensor',
