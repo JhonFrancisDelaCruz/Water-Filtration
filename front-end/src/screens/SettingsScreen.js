@@ -192,7 +192,9 @@ export default function SettingsScreen({
           throw new Error('Register and verify your AquaSense device before enabling Bluetooth Offline Mode.');
         }
 
-        // Turn the switch on immediately, then keep Offline Mode pending while BLE connects.
+        // Persist the user's choice immediately. connectBle now shares its in-flight
+        // promise, so this waits for an existing connection attempt instead of
+        // treating "already connecting" as a successful connection.
         await setOfflineModeEnabled(true);
         if (bleStatus !== 'connected') {
           setOfflineModeConnecting(true);
