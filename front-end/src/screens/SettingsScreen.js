@@ -70,6 +70,7 @@ export default function SettingsScreen({
       ? activeActivity
       : getDeviceActivity(device, latest, now);
   const [offlineModeSaving, setOfflineModeSaving] = useState(false);
+  const [offlineModeConnecting, setOfflineModeConnecting] = useState(false);
   const [offlineModeActionError, setOfflineModeActionError] = useState('');
   const [signingOut, setSigningOut] = useState(false);
   const [signOutConfirming, setSignOutConfirming] = useState(false);
@@ -184,37 +185,42 @@ export default function SettingsScreen({
     if (offlineModeSaving || offlineModeLoading || !user?.id) return;
     setOfflineModeSaving(true);
     setOfflineModeActionError('');
+    let startedBluetoothConnection = false;
     try {
       if (enabled) {
         if (!activeDeviceId || !isOwner) {
           throw new Error('Register and verify your AquaSense device before enabling Bluetooth Offline Mode.');
         }
-        if (bleStatus !== 'connected') {
-          try {
-            await connectBle();
-          } catch (connectionError) {
-            showDialog(
-              'Bluetooth is not ready',
-              'Turn on Bluetooth on your phone, allow Nearby Devices permission, and keep the ESP32 powered nearby. Offline Mode was not enabled.',
-            );
-            throw connectionError;
-          }
-        }
+
+        // Turn the switch on immediately, then keep Offline Mode pending while BLE connects.
         await setOfflineModeEnabled(true);
+        if (bleStatus !== 'connected') {
+          setOfflineModeConnecting(true);
+          startedBluetoothConnection = true;
+          await connectBle();
+        }
       } else {
         await setOfflineModeEnabled(false);
       }
     } catch (saveError) {
       if (enabled) {
-        // Never leave Offline Mode enabled when Bluetooth is unavailable.
+        // A failed BLE connection must always return the saved switch state to OFF.
         try {
           await setOfflineModeEnabled(false);
         } catch (resetError) {
           console.warn('[Offline Mode] Could not reset the saved preference', resetError?.message || resetError);
         }
+        if (startedBluetoothConnection) {
+          await disconnectBle().catch(() => {});
+        }
+        showDialog(
+          'Bluetooth connection failed',
+          'Offline Mode has been turned off. Turn on Bluetooth, allow Nearby Devices permission, and keep the ESP32 powered nearby before trying again.',
+        );
       }
       setOfflineModeActionError(saveError?.message || 'Offline Mode preference could not be saved.');
     } finally {
+      setOfflineModeConnecting(false);
       setOfflineModeSaving(false);
     }
   };
@@ -487,11 +493,13 @@ export default function SettingsScreen({
                 {`Connection: ${backendStatus === 'connected' ? 'Online' : 'Offline'}. ${
                   offlineModeLoading
                     ? 'Loading saved preference…'
-                    : offlineModeSaving
-                      ? 'Saving preference…'
-                      : offlineModeEnabled
-                        ? 'Using cached readings and cycle history.'
-                        : 'Cloud data when available; cached data when offline.'
+                    : offlineModeConnecting
+                      ? 'Offline Mode is ON. Connecting to ESP32 over Bluetooth…'
+                      : offlineModeSaving
+                        ? 'Saving preference…'
+                        : offlineModeEnabled
+                          ? 'Using cached readings and cycle history.'
+                          : 'Cloud data when available; cached data when offline.'
                 }`}
               </Text>
             </View>
