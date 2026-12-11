@@ -19,7 +19,7 @@ export function parseBleTurbidityPayload(raw) {
   const version2 = raw.startsWith('T2|');
   if (!version3 && !version2 && !raw.startsWith('T|')) return null;
   const parts = raw.split('|');
-  if (parts.length < (version3 ? 8 : version2 ? 10 : 8)) return null;
+  if (parts.length < (version3 ? 7 : version2 ? 10 : 8)) return null;
 
   const offset = (version2 || version3) ? 0 : 1;
   const validFlag = parts[2 + offset].trim();
@@ -35,7 +35,7 @@ export function parseBleTurbidityPayload(raw) {
   const statusInfo = mapBleStatusCode(parts[1 + offset].trim());
   const readingId = parts[5 + offset] ? parts[5 + offset].trim() : '';
   const persist = parts[6 + offset].trim() === '1';
-  const ntuText = (version3 ? parts[7] : parts[8 + offset])?.trim() || '';
+  const ntuText = (version3 ? parts[6] : parts[8 + offset])?.trim() || '';
   const ntuValue = /^-?\d+(\.\d+)?$/.test(ntuText)
     ? Number(ntuText)
     : null;
