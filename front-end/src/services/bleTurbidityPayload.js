@@ -1,6 +1,5 @@
 import {
   normalizeClarityPercentage,
-  normalizeSensorVoltage,
 } from './ntuMeasurements.js';
 
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -20,24 +19,13 @@ function mapBleStatusCode(code) {
 
 export function parseBleTurbidityPayload(raw) {
   if (!raw || typeof raw !== 'string') return null;
+  const version3 = raw.startsWith('T3|');
   const version2 = raw.startsWith('T2|');
-  if (!version2 && !raw.startsWith('T|')) return null;
+  if (!version3 && !version2 && !raw.startsWith('T|')) return null;
   const parts = raw.split('|');
-  if (parts.length < (version2 ? 10 : 8)) return null;
+  if (parts.length < (version3 ? 9 : version2 ? 10 : 8)) return null;
 
-  const offset = version2 ? 0 : 1;
-  let adc = null;
-  if (!version2) {
-    const adcText = parts[1].trim();
-    if (!/^-?\d+$/.test(adcText)) return null;
-    adc = Number(adcText);
-  } else if (parts.length > 11) {
-    const adcText = parts[11].trim();
-    if (!/^\d+$/.test(adcText)) return null;
-    adc = Number(adcText);
-    if (adc > 4095) return null;
-  }
-
+  const offset = (version2 || version3) ? 0 : 1;
   const validFlag = parts[2 + offset].trim();
   if (validFlag !== '0' && validFlag !== '1') return null;
 
@@ -51,22 +39,17 @@ export function parseBleTurbidityPayload(raw) {
   const statusInfo = mapBleStatusCode(parts[1 + offset].trim());
   const readingId = parts[5 + offset] ? parts[5 + offset].trim() : '';
   const persist = parts[6 + offset].trim() === '1';
-  const sensorVoltageText = parts[7 + offset]?.trim() || '';
-  const sensorVoltage = /^-?\d+(\.\d+)?$/.test(sensorVoltageText)
-    ? Number(sensorVoltageText)
-    : null;
-  const ntuText = parts[8 + offset]?.trim() || '';
+  const ntuText = (version3 ? parts[7] : parts[8 + offset])?.trim() || '';
   const ntuValue = /^-?\d+(\.\d+)?$/.test(ntuText)
     ? Number(ntuText)
     : null;
-  const calibrationFlag = version2 ? parts[9].trim() : '0';
+  const calibrationFlag = version3 ? '1' : version2 ? parts[9].trim() : '0';
   if (calibrationFlag !== '0' && calibrationFlag !== '1') return null;
   const ntuCalibrated = calibrationFlag === '1'
     && Number.isFinite(ntuValue)
     && ntuValue >= 0
-    && ntuValue <= 3000
-    && normalizeSensorVoltage(sensorVoltage) !== null;
-  const clarityText = version2 ? parts[10]?.trim() || '' : '';
+    && ntuValue <= 3000;
+  const clarityText = version3 ? parts[8]?.trim() || '' : version2 ? parts[10]?.trim() || '' : '';
   const clarityValue = /^-?\d+(\.\d+)?$/.test(clarityText)
     ? Number(clarityText)
     : null;
@@ -76,11 +59,11 @@ export function parseBleTurbidityPayload(raw) {
     : new Date().toISOString();
 
   return {
-    adc: Number.isInteger(adc) && adc >= 0 && adc <= 4095 ? adc : null,
-    valid: validFlag === '1' && (version2 || (Number.isInteger(adc) && adc >= 0 && adc <= 4095)),
+    adc: null,
+    valid: validFlag === '1' && ntuCalibrated,
     waterStatus: statusInfo.waterStatus,
     fault: statusInfo.fault,
-    sensorVoltage: normalizeSensorVoltage(sensorVoltage),
+    sensorVoltage: null,
     ntuValue: ntuCalibrated ? ntuValue : null,
     ntuCalibrated,
     clarityPercentage: normalizeClarityPercentage(clarityValue),
