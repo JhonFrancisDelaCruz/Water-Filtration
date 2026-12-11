@@ -616,7 +616,8 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   }, []);
 
   const resetLiveBleReadings = useCallback(() => {
-    setBleReadings([]);
+    // Keep the last BLE points in memory during reconnects so the graph does not
+    // clear and redraw when Bluetooth briefly drops or changes connection mode.
     setBleSensorValid(false);
     setBleSensorFault('');
     setBleLastReceivedAt(null);
@@ -989,7 +990,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     }, delayMs);
   }, [clearReconnectTimer, connectBle]);
   useEffect(() => {
-    scheduleBleReconnectRef.current = () => scheduleBleReconnect();
+    scheduleBleReconnectRef.current = (reason = '') => scheduleBleReconnect(reason);
   }, [scheduleBleReconnect]);
   useEffect(() => {
     bleAdapterStateHandlerRef.current = (state) => {
@@ -1042,21 +1043,19 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
     offlineModeConnectAttemptRef.current = deviceId;
     void connectBle()
-      .catch(async (connectionError) => {
+      .catch((connectionError) => {
         if (activeDeviceIdRef.current !== deviceId) return;
-        console.warn('[Offline Mode] Bluetooth connection failed; disabling Offline Mode:', connectionError?.message || connectionError);
-        try {
-          await setOfflineModeEnabled(false);
-        } catch (storageError) {
-          console.warn('[Offline Mode] Could not clear saved preference:', storageError?.message || storageError);
-        }
+        const reason = connectionError?.message || 'Bluetooth is temporarily unavailable.';
+        console.warn('[Offline Mode] Bluetooth connection failed; keeping Offline Mode enabled and retrying:', reason);
+        setBleError(reason);
+        scheduleBleReconnectRef.current?.(reason);
       })
       .finally(() => {
         if (offlineModeConnectAttemptRef.current === deviceId) {
           offlineModeConnectAttemptRef.current = '';
         }
       });
-  }, [activeDeviceId, bleStatus, connectBle, isOwner, offlineModeEnabled, setOfflineModeEnabled]);
+  }, [activeDeviceId, bleStatus, connectBle, isOwner, offlineModeEnabled]);
 
   const markLocalAlertRead = useCallback(async (alertId) => {
     if (!activeDeviceId) return;
@@ -1372,11 +1371,16 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     () => mergeSensorReadings(scopedOfflineReadings, scopedBleReadings),
     [scopedOfflineReadings, scopedBleReadings],
   );
-  const activeReadings = connectionMode === 'bluetooth_offline'
-    ? cachedAndBleReadings
-    : offlineModeEnabled || effectiveBackendStatus !== 'connected'
-      ? cachedAndSnapshotReadings
-      : scopedSnapshot.readings;
+  // Keep one merged timeline across Wi-Fi, BLE, cached, and offline readings.
+  // Switching connection modes must not replace the graph's data source.
+  const activeReadings = useMemo(
+    () => mergeSensorReadings(
+      scopedOfflineReadings,
+      scopedSnapshot.readings,
+      scopedBleReadings,
+    ),
+    [scopedBleReadings, scopedOfflineReadings, scopedSnapshot.readings],
+  );
   const activeLatest = activeReadings[0] || null;
   const activeActivity = useMemo(() => {
     if (connectionMode === 'bluetooth_offline') {
