@@ -13,6 +13,7 @@ import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
 import { isBackendConfigured } from '../services/supabase';
 import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
+import { normalizeAdcValue } from '../services/sensorCalibrationMath';
 import {
   isSensorReadingStale,
   isValidSensorReading,
@@ -87,13 +88,13 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
           && isValidSensorReading(reading, nowMs)
           && timestamp <= nowMs + 60000;
       })
-      .filter((reading) => normalizeCalibratedNtuValue(reading) !== null)
+      .filter((reading) => normalizeAdcValue(reading.turbidity_value) !== null)
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
       .map((reading) => ({
         id: reading.device_reading_id || reading.id,
         device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: normalizeCalibratedNtuValue(reading),
+        value: normalizeAdcValue(reading.turbidity_value),
         water_status: reading.water_status,
       }));
     return actualPoints;
@@ -106,7 +107,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
     && wifiOnline;
   const measurementStatus = ntuValue === null
     ? 'Calibration required'
-    : 'Firmware-reported NTU · accuracy unverified';
+    : 'Relative sensor signal · accuracy unverified';
 
   const retryReading = async () => {
     if (retrying) return;
@@ -183,9 +184,9 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
 
             <Text style={[styles.cardSub, { color: palette.mutedText }]}>
               {isBleMode
-                ? `Bluetooth NTU readings · ${chartData.length} points`
+                ? `Bluetooth sensor signal readings · ${chartData.length} points`
                 : useCachedData
-                    ? `Cached NTU readings · ${chartData.length} points`
+                    ? `Cached sensor signal readings · ${chartData.length} points`
                 : error ||
                   (!isBackendConfigured
                     ? 'Configure Supabase to identify sensor data.'
@@ -221,16 +222,16 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
             <TurbidityChart
               key={activeDeviceId}
               data={chartData}
-              unit="NTU"
-              maxValue={3000}
+              unit="Signal"
+              maxValue={4095}
               maxGapMs={30000}
             />
           ) : (
             <Text style={[styles.cardSub, styles.empty, { color: palette.mutedText }]}>
               {isBleMode
-                ? 'Listening for Bluetooth NTU notifications...'
+                ? 'Listening for Bluetooth sensor readings...'
                 : useCachedData
-                  ? 'No cached NTU readings are available. Older readings without NTU are not converted.'
+                  ? 'No cached sensor signal readings are available.'
                 : loading
                   ? 'Loading recent sensor readings...'
                   : error
@@ -239,7 +240,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
                       ? 'Configure Supabase to view live sensor readings.'
                       : !activeDeviceId
                         ? 'Select an authorized device to view live sensor readings.'
-                        : 'No firmware-reported NTU readings are available. Older readings without NTU are not converted.'}
+                        : 'No sensor signal readings are available yet.'}
             </Text>
           )}
         </View>
