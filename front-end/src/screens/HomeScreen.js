@@ -49,11 +49,11 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
     activeDeviceId,
     refresh,
   } = useAquasense();
-  const { readings: mqttReadings } = useMqtt();
+  const { readings: mqttReadings, status: mqttStatus } = useMqtt();
   const [nowMs, setNowMs] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const isBleMode = connectionMode === 'bluetooth_offline';
-  const useCachedData = offlineModeEnabled || connectionMode !== 'wifi_online';
+  const useCachedData = offlineModeEnabled || (connectionMode !== 'wifi_online' && mqttStatus !== 'connected');
 
   useEffect(() => {
     const updateTime = () => setNowMs(Date.now());
@@ -67,9 +67,9 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
 
   const readings = useMemo(() => {
     if (!activeDeviceId) return [];
-    if (isBleMode || useCachedData) return storedReadings;
+    if (isBleMode || offlineModeEnabled) return storedReadings;
     return mergeSensorReadings(storedReadings, mqttReadings);
-  }, [activeDeviceId, isBleMode, useCachedData, storedReadings, mqttReadings]);
+  }, [activeDeviceId, isBleMode, offlineModeEnabled, storedReadings, mqttReadings]);
   const latest = activeDeviceId && nowMs > 0
     ? selectLatestSensorReading(readings, nowMs)
     : null;
