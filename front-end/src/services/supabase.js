@@ -461,7 +461,10 @@ export async function syncOfflineBatch({ deviceId, readings = [], cycles = [], a
 }
 
 export function formatReading(value) {
-  return `${Number(value).toLocaleString(undefined, { maximumFractionDigits: 1 })} ADC`;
+  const ntu = Number(value);
+  return Number.isFinite(ntu) && ntu >= 0 && ntu <= 3000
+    ? `${ntu.toLocaleString(undefined, { maximumFractionDigits: 1 })} NTU`
+    : '-- NTU';
 }
 
 export function getDeviceActivity(device, latestReading, nowMs = Date.now()) {
