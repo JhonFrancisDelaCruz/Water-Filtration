@@ -80,7 +80,7 @@ export function isValidReading(value: unknown): value is ValidReading {
     && ntuValue >= 0
     && ntuValue <= 3000;
   const validCompatibilityValue = typeof turbidityValue === "number"
-    && Number.isInteger(turbidityValue)
+    && Number.isFinite(turbidityValue)
     && turbidityValue >= 0
     && turbidityValue <= 3000;
   const validClarity = clarityPercentage === undefined || clarityPercentage === null
@@ -95,7 +95,7 @@ export function prepareReadingForSync(reading: ValidReading): ValidReading {
   const ntu = Number(reading.ntu_value);
   return {
     ...reading,
-    turbidity_value: Math.round(ntu),
+    turbidity_value: ntu,
     sensor_voltage: null,
     ntu_value: ntu,
     ntu_calibrated: true,
