@@ -5,7 +5,7 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "scheme": "aquasense",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "dark",
     "ios": {
       "bundleIdentifier": "com.aquasense.monitoring"
     },
@@ -75,9 +75,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#006CB4",
+          "backgroundColor": "#0B131E",
           "dark": {
-            "backgroundColor": "#143B52"
+            "backgroundColor": "#0B131E"
           }
         }
       ],
