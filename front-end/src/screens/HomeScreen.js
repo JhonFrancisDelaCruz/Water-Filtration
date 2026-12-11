@@ -156,7 +156,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
         <SummaryCard icon="clock" label="Last Reading" value={latest ? new Date(latest.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : loading ? 'Loading' : '--'} badge={latest ? new Date(latest.created_at).toLocaleDateString() : 'No reading'} tone={latest ? 'info' : 'red'} />
       </View>
       <View style={[styles.chartCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
-        <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Recent Sensor Signal</Text>
+        <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Turbidity Trend</Text>
         <Text style={[styles.chartSub, { color: palette.mutedText }]}>
           {isBleMode
             ? `${graphReadingAge} sensor readings · ${chartData.length} points`
@@ -203,7 +203,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
         </View>
       </View>
       <Text style={[styles.chartSub, { color: palette.mutedText, textAlign: 'center', marginHorizontal: 18, marginTop: 10 }]}>
-        NTU is shown only when the firmware reports a calibrated status. Reference-solution accuracy is not established.
+        NTU values come directly from the ESP32 firmware. Status labels use your measured clean-water and muddy-water voltage references.
       </Text>
     </ScrollView>
   );
