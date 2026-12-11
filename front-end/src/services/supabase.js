@@ -217,7 +217,7 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
   if (!supabase) throw new Error('Supabase is not configured.');
   if (!Number.isInteger(maxPoints) || maxPoints < 3) throw new Error('Graph point limit must be at least three.');
 
-  const columns = 'id, device_reading_id, ntu_value, sensor_voltage, water_status, created_at';
+  const columns = 'id, device_reading_id, ntu_value, water_status, created_at';
   const buildQuery = (ascending, includeCount = false) => {
     let query = includeCount
       ? supabase.from('sensor_readings').select(columns, { count: 'exact' })
@@ -225,8 +225,6 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
     query = query
       .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
-      .eq('ntu_calibrated', true)
-      .not('sensor_voltage', 'is', null)
       .not('ntu_value', 'is', null)
       .gte('ntu_value', 0)
       .lte('ntu_value', 3000)
@@ -318,8 +316,6 @@ export async function getReadingAverages({ deviceId, from, to, interval = 'day' 
       .select('ntu_value, water_status, created_at')
       .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
-      .eq('ntu_calibrated', true)
-      .not('sensor_voltage', 'is', null)
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })
       .range(offset, offset + pageSize - 1);
