@@ -19,7 +19,7 @@ export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
   const clarity = Number.isFinite(parsedClarity) && parsedClarity >= 0 && parsedClarity <= 100
     ? parsedClarity
     : null;
-  const displayClarity = clarity === null ? null : Math.max(1, Math.round(clarity));
+  const displayClarity = clarity === null ? null : Math.round(clarity * 100) / 100;
 
   return (
     <View style={styles.stack}>
@@ -68,15 +68,15 @@ export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
             accessibilityLabel={displayClarity === null ? 'Water clarity unavailable' : `Water clarity ${displayClarity} percent`}
             style={[styles.clarityValue, { color: displayClarity === null ? palette.mutedText : palette.textStrong }]}
           >
-            {displayClarity === null ? '--%' : `${displayClarity}%`}
+            {displayClarity === null ? '--%' : `${displayClarity.toFixed(2)}%`}
           </Text>
         </View>
         <View
           accessibilityRole="progressbar"
           accessibilityLabel="Relative water clarity"
           accessibilityValue={displayClarity === null
-            ? { min: 1, max: 100 }
-            : { min: 1, max: 100, now: displayClarity }}
+            ? { min: 0, max: 100 }
+            : { min: 0, max: 100, now: displayClarity }}
           style={[styles.clarityTrack, { backgroundColor: palette.divider }]}
         >
           <View
@@ -92,7 +92,7 @@ export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
         <Text style={[styles.caption, { color: palette.mutedText }]}>
           {displayClarity === null
             ? 'Waiting for a valid clarity percentage from the sensor.'
-            : 'Based on the device-reported clear-to-cloudy reference scale.'}
+            : 'Relative clarity estimate from the ESP32 reference scale; not a certified water-quality measurement.'}
         </Text>
       </View>
     </View>
@@ -101,16 +101,16 @@ export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
 
 const styles = StyleSheet.create({
   stack: { gap: 10, marginHorizontal: 12 },
-  card: { borderWidth: 1, borderRadius: 16, padding: 16 },
+  card: { borderWidth: 1, borderRadius: 10, padding: 16 },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  iconWrap: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 11 },
+  iconWrap: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
   headingCopy: { flex: 1, gap: 2 },
   title: { fontSize: 14, fontWeight: '700' },
   unit: { fontSize: 9, fontWeight: '600', letterSpacing: 0.8 },
   ntuValue: { fontSize: 28, lineHeight: 36, fontWeight: '700', marginTop: 16, fontVariant: ['tabular-nums'] },
   clarityValue: { fontSize: 20, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  clarityTrack: { height: 9, borderRadius: 9, overflow: 'hidden', marginTop: 18 },
-  clarityFill: { height: '100%', borderRadius: 9 },
+  clarityTrack: { height: 9, borderRadius: 2, overflow: 'hidden', marginTop: 18 },
+  clarityFill: { height: '100%', borderRadius: 2 },
   caption: { fontSize: 11, lineHeight: 16, marginTop: 8 },
   calibrationButton: { marginTop: 10 },
 });
