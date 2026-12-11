@@ -703,7 +703,7 @@ BleAdminPeerState* findBleAdminPeer(uint16_t connectionHandle, bool create) {
 }
 
 bool validAdminConnection(const BLEConnInfo& conn) {
-  return conn.isEncrypted() && conn.isAuthenticated() && conn.isBonded();
+  return conn.isEncrypted() && conn.isAuthenticated();
 }
 
 void clearPeerAdminAuthorization(BleAdminPeerState& peer) {
@@ -1679,7 +1679,11 @@ void startBleProvisioning() {
   security.setIOCapability(BLEIOCapability::DisplayOnly);
   security.setRandomPassKey();
   security.regenPassKeyOnConnect(true);
-  security.setAuthenticationMode(true, true, true);
+  // Do not persist phone bonds: require a fresh authenticated passkey on each connection.
+  security.setAuthenticationMode(false, true, true);
+  // Remove bonds created by older firmware so they cannot silently bypass the new passkey flow.
+  (void)security.deleteAllBonds();
+  Serial.println("[BLE] Old pairing bonds cleared; fresh passkey required for each connection.");
   security.onPassKeyDisplay([](const BLEConnInfo& conn, uint32_t passkey) {
     (void)conn;
     blePairingPasskey = passkey;
