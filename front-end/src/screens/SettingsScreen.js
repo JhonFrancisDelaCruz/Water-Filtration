@@ -184,7 +184,25 @@ export default function SettingsScreen({
     setOfflineModeSaving(true);
     setOfflineModeActionError('');
     try {
-      await setOfflineModeEnabled(enabled);
+      if (enabled) {
+        if (!activeDeviceId || !isOwner) {
+          throw new Error('Register and verify your AquaSense device before enabling Bluetooth Offline Mode.');
+        }
+        if (bleStatus !== 'connected') {
+          try {
+            await connectBle();
+          } catch (connectionError) {
+            showDialog(
+              'Bluetooth is not ready',
+              'Turn on Bluetooth on your phone, allow Nearby Devices permission, and keep the ESP32 powered nearby. Offline Mode was not enabled.',
+            );
+            throw connectionError;
+          }
+        }
+        await setOfflineModeEnabled(true);
+      } else {
+        await setOfflineModeEnabled(false);
+      }
     } catch (saveError) {
       setOfflineModeActionError(saveError?.message || 'Offline Mode preference could not be saved.');
     } finally {
