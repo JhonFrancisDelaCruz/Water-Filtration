@@ -1,191 +1,87 @@
 # AquaSense Project Handover
 
-Last updated: 2026-12-08
+Last updated: 2026-12-11
 
-## Current-state notice
+## Current deployment status
 
-The dated notes below are historical and do not describe the current checkout in several places. The current repository checkout is `main` at `4ed582d`; the configured Supabase database connection was unavailable during the current audit, so no remote schema or migration-history claims are independently verified. No production migration, Edge Function deployment, firmware flash, or data cleanup was performed. Use the source tree and `AQUASENSE_SETUP.md` for current behavior; NTU reporting is disabled until known-reference calibration is validated.
+The source repository and linked production Supabase project have been inspected and reconciled.
 
-## Recovery snapshot
+- Repository: JhonFrancisDelaCruz/Water-Filtration, branch main.
+- All 34 local migration filenames match the 34 production migration records. There are no local-only or remote-only migration versions.
+- Production schema migrations for raw ADC/measurement fields, offline sync, owner-only access, one-device-per-owner, QR claim hardening, profile cleanup, and MQTT binding are applied.
+- Active Edge Functions: receive-sensor-data v16, receive-mqtt-sensor-data v4, sync-offline-data v3, authorize-ble-admin v3, enroll-device v3, list-assigned-devices v3, claim-device v1, manage-filtration-cycle v2.
+- Production inventory: one active device, one unexpired unconsumed QR claim token, one enabled MQTT binding, zero owners, and zero sensor readings. The device remains ownerless until the user completes the authenticated QR or BLE PIN claim.
+- The production MQTT binding maps username AquaSense_esp32 to the device-scoped topic aquasense/devices/{device_uuid}/turbidity.
+- Raw ADC (0–4095) is stored in the legacy sensor_readings.turbidity_value column. sensor_voltage, ntu_value, ntu_calibrated, and clarity_percentage are separate fields. NTU remains null/uncalibrated until reference-solution calibration is validated.
+- The offline sync RPC preserves and validates raw ADC, and can be executed only by service_role.
+- Profile RLS policies and auth/profile triggers were deduplicated. The remaining Supabase warnings are leaked-password protection disabled and the intentional authenticated SECURITY DEFINER ownership helper functions.
 
-A non-destructive source snapshot and tracked Git patch backup are stored in:
+## Product and architecture rules
 
-`C:\Users\user\.copilot\session-state\e5e71c21-33a2-41ac-acbf-d4e3151b394c\files\recovery-backup-20261208`
+- Mobile stack: Expo / React Native, Supabase Auth, PostgreSQL, Realtime, Edge Functions, BLE, and EMQX MQTT.
+- Account model: one authenticated Owner per device/account. Do not restore Admin, Viewer, guest, access-request, or member-management UI.
+- Registration: create/login to an account first, then claim the existing provisioned device by one-time QR token or BLE PIN. QR claim does not require BLE discovery. BLE PIN is the fallback.
+- Monitoring before device claim shows the no-device state. Device data and management require an active Owner assignment.
+- Filtration is manual. There is no pump or automated water movement.
+- Sensor readings must be physical. Never generate fake, random, or hard-coded readings.
+- NTU is not a validated measurement. Do not derive NTU from ADC or voltage and do not claim drinking-water safety.
+- The app's chart plots raw sensor signal values, but labels the axis generically as Signal rather than ADC or NTU. NTU remains a separate unavailable/Calibration required card until validated.
+- The app should display relative clarity only when a valid calibration/reference exists. Do not invent a percentage or use NTU as a substitute.
+- Offline readings must retain the original UUID reading ID and raw ADC so retries are idempotent and history remains consistent.
 
-No destructive Git command was run. No Supabase migration or Edge Function was deployed.
-No ESP32 firmware was flashed or physical device modified.
+## Current source changes
 
-## Repository state
+- Firmware NTU calibration defaults to disabled; device-supplied calibration claims are not accepted as proof by the server.
+- Online sensor ingestion and MQTT ingestion preserve raw ADC in sensor_readings.turbidity_value and store voltage/NTU/clarity separately.
+- Offline sync validates ADC 0–4095 and preserves it in the database.
+- The monitoring and home charts use raw sensor signal readings with an adaptive y-axis. Small fluctuations use a minimum 400-count window; the range expands as readings move.
+- Added sensor graph scale helper and Deno regression tests.
+- Migration history was restored from the production migration ledger and aligned exactly with production. Do not rename applied migration versions or manually repair migration history.
+- Added a local P-256 signing-key generator. It writes private material only under ignored front-end/.secrets/ and never prints the private key.
 
-- Branch: `main`
-- HEAD: `bf09320 Continue AquaSense multi-device implementation`
-- There are many modified tracked files, one deletion, and numerous untracked files.
-- `front-end/src/components/SensorModePanel.js` is deleted.
-- Untracked root entries with SQL-column-like names are 0-byte files and must be classified before cleanup.
-- Migration files `202612080001_device_total_cycles.sql` and
-  `202612090001_device_total_cycles_write.sql` are untracked.
-- The migration draft `202612060004_personal_owner_device_setup.sql` contains
-  hard-coded IDs and is not approved for deployment.
+## Known blocker: BLE cycle authorization signing key
 
-## Architecture
+The previously reported ADMIN_SIGNING_KEY_INVALID error means the server-side P-256 PKCS#8 private PEM is invalid or not parseable. Code deployment alone cannot fix this secret.
 
-- Frontend: Expo 58, React Native 0.88, React 19.3, JavaScript and TypeScript
-- Auth/database: Supabase Auth, PostgreSQL, Realtime, and Edge Functions
-- Connectivity: BLE for discovery/provisioning/admin commands; EMQX MQTT for
-  device-scoped physical sensor transmission
-- Hardware: ESP32-S3 N16R8, SEN0189 analog turbidity sensor, OLED, and RGB LED
-- Storage: AsyncStorage offline queues and SecureStore auth/session storage
-- Filtration cycles are manual; no pump or automatic cycle behavior is assumed
-- Sensor values are raw relative ADC readings. NTU and drinking-water safety
-  claims are not established.
+1. From front-end, run node scripts/generate-admin-signing-key.mjs only if intentionally rotating the key.
+2. Copy the full PEM from front-end/.secrets/aquasense-admin-cert-private.pem into Supabase Edge Function secret AQUASENSE_ADMIN_CERT_SIGNING_PRIVATE_KEY.
+3. Copy the 128-character public hex from front-end/.secrets/aquasense-admin-cert-public-key.hex into Supabase Edge Function secret AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX.
+4. Put the same public hex in the ignored local Aquasense_ESP32/secrets.h macro AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX.
+5. Rebuild and flash the firmware after rotating the key. Never commit the private PEM or place it in firmware or the app.
+6. After the device is claimed by its Owner, re-enroll the app's BLE authorization key.
 
-## Implemented areas
+The private key is used by authorize-ble-admin; manage-filtration-cycle verifies the certificate using the matching public key. Do not bypass signature checks or remove the fail-closed behavior.
 
-- Supabase viewer/admin/owner assignment model
-- Device-scoped auth and app navigation
-- BLE provisioning, read-only monitoring, and signed Admin authorization
-- Offline readings, cycles, alerts, and queued synchronization
-- MQTT/WebSocket Realtime device scoping and duplicate-reading protection
-- Manual filtration-cycle start/complete handling
-- ADC calibration capture and relative Clear/Moderate/Cloudy classification
-- Filtration recommendation safeguards requiring validated calibration and target
-- ESP32 analog sampling, queueing, MQTT publishing, BLE protocol, and Admin policy
+## Required local follow-up
 
-## Validation snapshot
+From PowerShell:
 
-Passed:
+```powershell
+Set-Location C:\AquaSense
+git pull origin main
+```
 
-- 22 Deno tests in `src/services` passed.
-- 6 MQTT validation tests passed.
-- `npx tsc --noEmit` passes.
-- `git diff --check` passes after removing the trailing blank line.
-- Monitoring UI redesign uses only the existing live/active reading and
-  device-scoped calibration service. It adds no database or payload changes.
+Then verify the local generated signing-key script and .gitignore are present. Do not run a broad git add -A when committing future work; stage only intended source files and review git status first.
 
-Blocked or failing:
+After the server key is configured, rebuild/flash firmware, claim the device with the account, then test:
+- QR claim and app session/device persistence after restart.
+- BLE PIN claim fallback.
+- Live MQTT ingestion and Realtime chart updates.
+- BLE offline readings, local queue persistence, and service_role cloud sync.
+- Manual filtration cycle start/complete after owner authorization is enrolled.
+- NTU remains unavailable until validated reference calibration is explicitly approved.
+- Chart uses real raw ADC values and expands its y-axis beyond the 400-count minimum when the data range grows.
 
-- The initial `npx tsc --noEmit` failures in `src/app/index.tsx` were fixed with
-  explicit JavaScript context types and nullability narrowing.
-- Direct ESLint reports 41 errors and 9 warnings across source files.
-- Expo lint/Doctor are blocked by a sandbox EPERM while writing
-  `C:\Users\user\.expo\state.json`.
-- The full Supabase Deno test group is blocked by unavailable JSR/network access.
-- Android Gradle build is blocked by inability to create
-  `C:\Users\user\.gradle\notifications\9.7.1`.
-- Arduino CLI compile is blocked by missing ESP32 platform/index data and network
-  access in the current environment.
+## Validation limitations
 
-## Current priorities
+The source-only checks from the earlier coding session included focused Deno tests and TypeScript checking, but the latest chart and migration-history edits have not been run through the local toolchain in this session. No Expo Android build, EAS build, Arduino firmware compile/flash, physical sensor test, or end-to-end MQTT/BLE test was performed during this deployment session. The newly added sensorGraphScale_test.ts should be run with the project's Deno test workflow.
 
-1. Fix the TypeScript inference and React Compiler issues surgically.
-2. Resolve the direct ESLint errors while preserving working implementations.
-3. Investigate local Android and Arduino toolchain/cache configuration.
-4. Review migration 080/090 dependency, constraint, privilege, and RLS behavior.
-5. Run frontend, service, Android, and firmware tests after each significant phase.
+The production database and Edge Function versions were inspected after deployment. The Expo app and firmware still require local build/hardware validation. The Auth setting Leaked Password Protection remains disabled; enable it in Supabase Dashboard → Authentication → Settings → Password Security when available.
 
-## Monitoring UI update
+## Safety and secret handling
 
-Modified:
-
-- `front-end/src/screens/MonitorScreen.js`
-- `front-end/src/services/sensorCalibrationMath.js`
-- `front-end/src/services/sensorCalibrationMath_test.ts`
-
-The redesigned main card shows relative clarity percentage, relative status,
-calibration status, and reference labels. A separate card shows the synchronized
-raw processed ADC and connection state. Missing or invalid calibration shows
-`--` rather than a calculated percentage. No ESP32, MQTT, Supabase, offline queue,
-or database schema changes were made.
-
-## Hard restrictions
-
-- Do not use `git reset --hard` or `git clean`.
-- Do not delete or overwrite uncommitted work.
-- Do not deploy migrations or Edge Functions.
-- Do not modify production database records.
-- Do not flash or modify the physical ESP32.
-- Do not expose or regenerate credentials, signing keys, or secrets.
-
-## Secure device access request implementation
-
-Local implementation added:
-
-- Migration: `front-end/supabase/migrations/202612100001_device_access_requests.sql`
-- SQL test: `front-end/supabase/tests/device_access_requests.sql`
-- Edge Functions:
-  - `submit-device-access-request`
-  - `list-device-access-requests`
-  - `manage-device-access-request`
-- Shared helper/test:
-  - `_shared/accessRequestAuthorization.ts`
-  - `_shared/accessRequestAuthorization_test.ts`
-- Frontend service: `front-end/src/services/accessRequests.js`
-- UI: Discover/Request/Pending flows in Device Onboarding; Owner inbox,
-  approve/reject, member list/removal in Settings
-- Auth: optional display name added to Supabase sign-up metadata
-
-Security behavior:
-
-- Pending requests grant no membership.
-- Duplicate pending requests use a unique partial database index.
-- Only the Owner can approve or reject.
-- Approval is a single server-side RPC transaction.
-- Requester cannot choose Owner/Admin/Viewer or self-review.
-- Cancel is restricted to the matching requester.
-- Existing one-Owner constraints and multiple-Admin limits remain in force.
-- No push notifications were added.
-
-Verification:
-
-- TypeScript passed.
-- Full source ESLint passed.
-- 23 frontend Deno tests passed.
-- 18 selected Edge authorization tests passed.
-- New access-request helper tests passed.
-- New Edge Function files passed `deno check`.
-- `git diff --check` passed.
-- SQL tests are written but could not be executed locally because PostgreSQL/psql
-  is unavailable and Supabase CLI telemetry was blocked by the sandbox.
-
-## Minimal monitoring and cycle UI
-
-Local UI update:
-
-- Monitoring uses a compact header with cloud/device mode and separate BLE controls.
-- Raw ADC and reading trend use two equal compact cards.
-- The existing `TurbidityChart` component and graph data flow remain unchanged.
-- Monitoring no longer duplicates Device Status information; that belongs in Settings.
-- Water condition and latest sensor timestamp use compact side-by-side cards.
-- Filtration cycles use separate Ready and In Progress layouts.
-- Ready layout shows completed cycles, estimated additional cycles, and Start Cycle.
-- Active layout shows current cycle number, estimated progress, and Complete Cycle.
-
-No database, Edge Function, MQTT, firmware, or production data changes were made
-for this UI update.
-
-## Settings and About UI
-
-Local UI update:
-
-- Settings is organized into compact grouped DEVICE, SENSOR, MANAGEMENT,
-  PREFERENCES, ACCOUNT, and ABOUT sections with light/dark theme colors.
-- Existing device status details, BLE connect/disconnect, authorized Wi-Fi
-  provisioning, calibration, access requests/member actions, notification
-  preferences, appearance selection, account sign-in/out, and navigation remain
-  connected to their existing services and routes.
-- Device Online/Offline uses the existing cloud/device-online state; Bluetooth
-  status is displayed separately.
-- Sensor Adjustment is explicitly unavailable because the current firmware
-  exposes no user-configurable ADC adjustment controls.
-- About uses Expo runtime version/build metadata and verified project features.
-  Unconfirmed team and acknowledgment placeholders are not shown as real data.
-
-Verification:
-
-- TypeScript check passed.
-- ESLint passed for `SettingsScreen.js` and `AboutScreen.js`.
-- `git diff --check` passed for the changed screens.
-- Android visual verification was unavailable because the ADB server failed to
-  start in this environment.
-
-No backend, production data, or firmware changes were made for this UI update.
+- Never commit secrets.h, mqtt_secrets.h, .env files, the service-role key, the EMQX webhook secret, or the P-256 private signing key.
+- Keep device secrets server-side as SHA-256 hashes; never include the device secret in a QR code or app bundle.
+- Do not clear production data, reset devices, or change owner assignments without explicit approval.
+- Do not run db push when local and remote migration versions differ. Reconcile the exact applied SQL first.
+- Never enable NTU calibration from a single muddy/clear sample or from unverified estimated NTU values.
