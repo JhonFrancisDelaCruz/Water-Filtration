@@ -1,5 +1,5 @@
 const DEFAULT_MIN_SIGNAL = 0;
-const DEFAULT_MAX_SIGNAL = 4095;
+const DEFAULT_MAX_SIGNAL = 3000;
 const MIN_SIGNAL_SPAN = 400;
 
 export function calculateSignalScale(
