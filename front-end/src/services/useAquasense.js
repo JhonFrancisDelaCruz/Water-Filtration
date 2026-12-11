@@ -688,7 +688,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       id: `ble:${readingId}`,
       device_reading_id: readingId,
       device_id: deviceId,
-      turbidity_value: parsed.ntuValue === null ? null : Math.round(parsed.ntuValue),
+      turbidity_value: parsed.ntuValue,
       sensor_voltage: null,
       ntu_value: parsed.ntuValue,
       ntu_calibrated: parsed.ntuValue !== null,
