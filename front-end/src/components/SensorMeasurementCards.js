@@ -12,6 +12,14 @@ export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
   const { dark } = useTheme();
   const palette = getColors(dark);
   const ntu = normalizeCalibratedNtuValue(reading);
+  const rawClarity = reading?.clarity_percentage;
+  const parsedClarity = rawClarity === null || rawClarity === undefined || rawClarity === ''
+    ? null
+    : Number(rawClarity);
+  const clarity = Number.isFinite(parsedClarity) && parsedClarity >= 0 && parsedClarity <= 100
+    ? parsedClarity
+    : null;
+  const displayClarity = clarity === null ? null : Math.max(1, Math.round(clarity));
 
   return (
     <View style={styles.stack}>
@@ -47,6 +55,46 @@ export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
           />
         ) : null}
       </View>
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <View style={styles.heading}>
+          <View style={[styles.iconWrap, { backgroundColor: palette.softSurface }]}>
+            <Icon name="droplet" size={18} color={palette.textStrong} strokeWidth={1.8} />
+          </View>
+          <View style={styles.headingCopy}>
+            <Text style={[styles.title, { color: palette.textStrong }]}>Water Clarity</Text>
+            <Text style={[styles.unit, { color: palette.mutedText }]}>RELATIVE REFERENCE SCALE</Text>
+          </View>
+          <Text
+            accessibilityLabel={displayClarity === null ? 'Water clarity unavailable' : `Water clarity ${displayClarity} percent`}
+            style={[styles.clarityValue, { color: displayClarity === null ? palette.mutedText : palette.textStrong }]}
+          >
+            {displayClarity === null ? '--%' : `${displayClarity}%`}
+          </Text>
+        </View>
+        <View
+          accessibilityRole="progressbar"
+          accessibilityLabel="Relative water clarity"
+          accessibilityValue={displayClarity === null
+            ? { min: 1, max: 100 }
+            : { min: 1, max: 100, now: displayClarity }}
+          style={[styles.clarityTrack, { backgroundColor: palette.divider }]}
+        >
+          <View
+            style={[
+              styles.clarityFill,
+              {
+                width: displayClarity === null ? '0%' : `${displayClarity}%`,
+                backgroundColor: palette.success,
+              },
+            ]}
+          />
+        </View>
+        <Text style={[styles.caption, { color: palette.mutedText }]}>
+          {displayClarity === null
+            ? 'Waiting for a valid clarity percentage from the sensor.'
+            : 'Based on the device-reported clear-to-cloudy reference scale.'}
+        </Text>
+      </View>
     </View>
   );
 }
@@ -60,6 +108,9 @@ const styles = StyleSheet.create({
   title: { fontSize: 14, fontWeight: '700' },
   unit: { fontSize: 9, fontWeight: '600', letterSpacing: 0.8 },
   ntuValue: { fontSize: 28, lineHeight: 36, fontWeight: '700', marginTop: 16, fontVariant: ['tabular-nums'] },
+  clarityValue: { fontSize: 20, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  clarityTrack: { height: 9, borderRadius: 9, overflow: 'hidden', marginTop: 18 },
+  clarityFill: { height: '100%', borderRadius: 9 },
   caption: { fontSize: 11, lineHeight: 16, marginTop: 8 },
   calibrationButton: { marginTop: 10 },
 });
