@@ -10,13 +10,31 @@ export type VerifiedCycleAuthorization = {
   commandHash: string;
 };
 
-export function canUseAdminCredential(
-  role: unknown,
+export type CycleAuthorizationReplay = {
+  user_id: string;
+  operation_id: string;
+  action: string;
+  cycle_id: string | null;
+  command_hash: string;
+};
+
+export function isSameCycleAuthorizationReplay(
+  existing: CycleAuthorizationReplay | null,
+  candidate: CycleAuthorizationReplay,
+): boolean {
+  return existing !== null &&
+    existing.user_id === candidate.user_id &&
+    existing.operation_id === candidate.operation_id &&
+    existing.action === candidate.action &&
+    existing.cycle_id === candidate.cycle_id &&
+    existing.command_hash === candidate.command_hash;
+}
+
+export function canUseOwnerCredential(
   keyRecord: { public_key_hex?: unknown; revoked_at?: unknown } | null,
   certificatePublicKeyHex: string,
 ) {
-  return (role === "owner" || role === "admin") &&
-    keyRecord !== null &&
+  return keyRecord !== null &&
     keyRecord.revoked_at == null &&
     typeof keyRecord.public_key_hex === "string" &&
     keyRecord.public_key_hex.toLowerCase() === certificatePublicKeyHex.toLowerCase();

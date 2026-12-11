@@ -38,6 +38,19 @@ Deno.test("malformed reading is isolated from valid records in the same batch", 
   assert(results[1].reason === "invalid_reading", "bad ADC value should be rejected independently");
 });
 
+Deno.test("validates optional NTU and voltage without changing raw ADC validation", () => {
+  const withNtu = {
+    ...reading(readingId),
+    sensor_voltage: 3.78,
+    ntu_value: 125.4,
+  };
+  assert(isValidReading(withNtu), "bounded firmware NTU and voltage should pass");
+  assert(isValidReading(reading(secondReadingId)), "legacy ADC-only queue records remain syncable");
+  assert(!isValidReading({ ...withNtu, ntu_value: 3001 }), "NTU above range must be rejected");
+  assert(!isValidReading({ ...withNtu, sensor_voltage: 5.1 }), "sensor voltage above range must be rejected");
+  assert(!isValidReading({ ...withNtu, sensor_voltage: null }), "NTU without a source voltage must be rejected");
+});
+
 Deno.test("cycle cannot reuse its start operation ID as a completion", () => {
   const cycle = {
     device_id: deviceId,

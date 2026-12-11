@@ -1,6 +1,7 @@
 import { makeAdminCertificate } from "../authorize-ble-admin/certificate.ts";
 import {
-  canUseAdminCredential,
+  canUseOwnerCredential,
+  isSameCycleAuthorizationReplay,
   verifyAdminCycleAuthorization,
 } from "./adminCycleAuthorization.ts";
 
@@ -86,6 +87,38 @@ Deno.test("cycle authorization binds certificate, device, operation, and expiry"
     }
   };
   if (!await rejected({
+    packet: undefined,
+    deviceId: DEVICE_ID,
+    action: "start",
+    cycleId: null,
+    operationId: OPERATION_ID,
+    serverPublicKeyHex: valid.serverPublicKeyHex,
+    nowSeconds: NOW,
+  })) throw new Error("Missing Admin authorization was accepted");
+  const fields = valid.packet.split("|");
+  const invalidSignature = [...fields];
+  invalidSignature[3] = "00".repeat(64);
+  if (!await rejected({
+    packet: invalidSignature.join("|"),
+    deviceId: DEVICE_ID,
+    action: "start",
+    cycleId: null,
+    operationId: OPERATION_ID,
+    serverPublicKeyHex: valid.serverPublicKeyHex,
+    nowSeconds: NOW,
+  })) throw new Error("Invalid Admin signature was accepted");
+  const invalidCertificate = [...fields];
+  invalidCertificate[4] = "invalid";
+  if (!await rejected({
+    packet: invalidCertificate.join("|"),
+    deviceId: DEVICE_ID,
+    action: "start",
+    cycleId: null,
+    operationId: OPERATION_ID,
+    serverPublicKeyHex: valid.serverPublicKeyHex,
+    nowSeconds: NOW,
+  })) throw new Error("Invalid Admin certificate was accepted");
+  if (!await rejected({
     packet: valid.packet,
     deviceId: crypto.randomUUID(),
     action: "start",
@@ -97,12 +130,23 @@ Deno.test("cycle authorization binds certificate, device, operation, and expiry"
   if (!await rejected({
     packet: valid.packet,
     deviceId: DEVICE_ID,
-    action: "cancel",
+    action: "complete",
     cycleId: crypto.randomUUID(),
     operationId: OPERATION_ID,
     serverPublicKeyHex: valid.serverPublicKeyHex,
     nowSeconds: NOW,
   })) throw new Error("Changed cycle operation was accepted");
+  const invalidChallenge = [...fields];
+  invalidChallenge[1] = crypto.randomUUID().replace(/-/g, "").slice(0, 32);
+  if (!await rejected({
+    packet: invalidChallenge.join("|"),
+    deviceId: DEVICE_ID,
+    action: "start",
+    cycleId: null,
+    operationId: OPERATION_ID,
+    serverPublicKeyHex: valid.serverPublicKeyHex,
+    nowSeconds: NOW,
+  })) throw new Error("Invalid challenge binding was accepted");
 
   const expired = await fixture(NOW - 7200, NOW - 1);
   if (!await rejected({
@@ -116,21 +160,43 @@ Deno.test("cycle authorization binds certificate, device, operation, and expiry"
   })) throw new Error("Expired certificate was accepted");
 });
 
-Deno.test("only an active owner or Admin may use its matching signing key", () => {
+Deno.test("cycle challenge replay only accepts an identical idempotent request", () => {
+  const candidate = {
+    user_id: USER_ID,
+    operation_id: OPERATION_ID,
+    action: "start",
+    cycle_id: null,
+    command_hash: "ab".repeat(32),
+  };
+  if (!isSameCycleAuthorizationReplay(candidate, candidate)) {
+    throw new Error("An identical retry should remain idempotent");
+  }
+  if (isSameCycleAuthorizationReplay(null, candidate)) {
+    throw new Error("A missing replay record must not match");
+  }
+  if (isSameCycleAuthorizationReplay(
+    { ...candidate, action: "cancel" },
+    candidate,
+  )) {
+    throw new Error("A reused challenge for a different action was accepted");
+  }
+  if (isSameCycleAuthorizationReplay(
+    { ...candidate, operation_id: crypto.randomUUID() },
+    candidate,
+  )) {
+    throw new Error("A reused challenge for another operation was accepted");
+  }
+});
+
+Deno.test("only the owner's active matching signing key is accepted", () => {
   const activeKey = { public_key_hex: "ab".repeat(64), revoked_at: null };
-  if (!canUseAdminCredential("owner", activeKey, "ab".repeat(64))) {
+  if (!canUseOwnerCredential(activeKey, "ab".repeat(64))) {
     throw new Error("Owner's active signing key was rejected");
   }
-  if (!canUseAdminCredential("admin", activeKey, "AB".repeat(64))) {
-    throw new Error("Admin's matching active signing key was rejected");
-  }
-  if (canUseAdminCredential("viewer", activeKey, "ab".repeat(64))) {
-    throw new Error("Viewer was allowed to use an Admin signing key");
-  }
-  if (canUseAdminCredential("admin", { ...activeKey, revoked_at: "revoked" }, "ab".repeat(64))) {
+  if (canUseOwnerCredential({ ...activeKey, revoked_at: "revoked" }, "ab".repeat(64))) {
     throw new Error("Revoked signing key was accepted");
   }
-  if (canUseAdminCredential("admin", activeKey, "cd".repeat(64))) {
+  if (canUseOwnerCredential(activeKey, "cd".repeat(64))) {
     throw new Error("Mismatched signing key was accepted");
   }
 });

@@ -10,6 +10,7 @@ export default function ConnectionBanner() {
   const palette = getColors(dark);
   const {
     connectionMode,
+    offlineModeEnabled,
     wifiOnline,
     bleStatus,
     bleError,
@@ -17,11 +18,7 @@ export default function ConnectionBanner() {
     dismissBleSuggestion,
     connectBle,
     disconnectBle,
-    unsyncedCount,
-    syncStatus,
-    syncError,
-    syncOfflineData,
-    isAdmin,
+    activeDeviceId,
   } = useAquasense();
   const [busy, setBusy] = useState(false);
 
@@ -45,48 +42,50 @@ export default function ConnectionBanner() {
     }
   };
 
-  const pill = (() => {
-    if (syncStatus === 'syncing') {
-      return { text: 'Synchronizing Data', tone: 'blue' };
-    }
-    if (connectionMode === 'bluetooth_offline') {
-      return { text: 'Bluetooth Connected', tone: 'blue' };
-    }
-    if (connectionMode === 'wifi_online') {
-      return { text: wifiOnline ? 'Wi-Fi Connected' : 'Wi-Fi Online', tone: 'green' };
-    }
-    return { text: 'Disconnected', tone: 'red' };
-  })();
+  const pill = bleStatus === 'reconnecting'
+    ? { text: 'Bluetooth Reconnecting', tone: 'yellow' }
+    : bleStatus === 'connected'
+    ? { text: 'Bluetooth Connected', tone: dark ? 'green' : 'info' }
+    : connectionMode === 'wifi_online'
+      ? { text: wifiOnline ? 'Wi-Fi Connected' : 'Wi-Fi Online', tone: 'green' }
+      : { text: 'Disconnected', tone: 'red' };
+  const connectionColor = bleStatus === 'connected' || wifiOnline
+    ? palette.success
+    : bleError
+      ? palette.danger
+      : palette.neutralText;
 
-  const modeLabel = connectionMode === 'bluetooth_offline'
+  const modeLabel = offlineModeEnabled && connectionMode !== 'bluetooth_offline'
+    ? 'Offline Mode · Cached Data'
+    : connectionMode === 'bluetooth_offline'
     ? 'Offline Mode · ESP32 BLE'
     : connectionMode === 'wifi_online'
       ? (wifiOnline ? 'Online Mode · Wi-Fi / Cloud' : 'Cloud Ready · ESP32 Idle')
       : 'Offline Mode · No Active Link';
 
+  if (!activeDeviceId) return null;
+
   return (
-    <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
+    <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
       <View style={styles.topRow}>
         <View style={styles.left}>
-          <View style={[styles.iconWrap, { backgroundColor: palette.softBlue }]}>
+          <View style={[styles.iconWrap, { backgroundColor: palette.softSurface }]}>
             <Icon
               name={connectionMode === 'bluetooth_offline' ? 'bluetooth' : connectionMode === 'wifi_online' ? 'wifi' : 'wifiOff'}
               size={16}
-              color={palette.accent}
+              color={connectionColor}
             />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={[styles.modeTitle, { color: palette.textStrong }]}>{modeLabel}</Text>
             <Text style={[styles.modeSub, { color: palette.mutedText }]}>
-              {unsyncedCount > 0
-                ? isAdmin
-                  ? `${unsyncedCount} offline record${unsyncedCount === 1 ? '' : 's'} waiting to sync`
-                  : `${unsyncedCount} offline record${unsyncedCount === 1 ? '' : 's'} saved locally`
+              {offlineModeEnabled && connectionMode !== 'bluetooth_offline'
+                ? 'Showing locally cached sensor and cycle data'
                 : connectionMode === 'bluetooth_offline'
-                  ? 'Receiving live turbidity directly via BLE'
-                  : connectionMode === 'wifi_online'
-                    ? 'Monitoring via Wi-Fi, MQTT & Supabase'
-                    : 'Connect via Bluetooth when Wi-Fi is unavailable'}
+                ? 'Receiving live turbidity directly via BLE'
+                : connectionMode === 'wifi_online'
+                  ? 'Monitoring via Wi-Fi, MQTT & Supabase'
+                  : 'Connect via Bluetooth when Wi-Fi is unavailable'}
             </Text>
           </View>
         </View>
@@ -95,10 +94,6 @@ export default function ConnectionBanner() {
 
       {(bleError && bleStatus !== 'connected') ? (
         <Text style={[styles.errorText, { color: palette.danger }]}>{bleError}</Text>
-      ) : null}
-
-      {syncError ? (
-        <Text style={[styles.errorText, { color: palette.danger }]}>{syncError}</Text>
       ) : null}
 
       <View style={styles.actions}>
@@ -117,13 +112,15 @@ export default function ConnectionBanner() {
         ) : (
           <Pressable
             onPress={handleConnectBle}
-            disabled={busy || bleStatus === 'connecting'}
+            disabled={busy || bleStatus === 'connecting' || bleStatus === 'reconnecting'}
             accessibilityRole="button"
-            style={[styles.actionBtn, { backgroundColor: palette.softBlue, borderColor: palette.accent }]}
+            style={[styles.actionBtn, { backgroundColor: palette.softSurface, borderColor: palette.accent }]}
           >
             <Icon name="bluetooth" size={14} color={palette.link} />
             <Text style={[styles.actionText, { color: palette.link }]}>
-              {busy || bleStatus === 'connecting'
+              {bleStatus === 'reconnecting'
+                ? 'Reconnecting Bluetooth…'
+                : busy || bleStatus === 'connecting'
                 ? 'Connecting Bluetooth…'
                 : suggestBluetooth
                   ? 'Wi-Fi Unavailable · Connect Bluetooth'
@@ -131,17 +128,6 @@ export default function ConnectionBanner() {
             </Text>
           </Pressable>
         )}
-
-        {isAdmin && unsyncedCount > 0 && syncStatus !== 'syncing' ? (
-          <Pressable
-            onPress={() => { void syncOfflineData(); }}
-            accessibilityRole="button"
-            style={[styles.actionBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
-          >
-            <Icon name="refresh" size={14} color={palette.link} />
-            <Text style={[styles.actionText, { color: palette.link }]}>Sync ({unsyncedCount})</Text>
-          </Pressable>
-        ) : null}
 
         {suggestBluetooth && bleStatus !== 'connected' ? (
           <Pressable onPress={dismissBleSuggestion} accessibilityRole="button" style={styles.dismissBtn}>

@@ -1,123 +1,379 @@
 import React from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Constants from 'expo-constants';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Icon from '../components/Icon';
-import { getColors, shadow, useTheme } from '../constants/theme';
-import projectInfo from '../data/projectInfo';
-import teamMembers from '../data/teamMembers';
+import { getColors, useTheme } from '../constants/theme';
+
+const objectives = [
+  'Develop a bamboo charcoal-based water filtration system.',
+  'Monitor water turbidity using a turbidity sensor.',
+  'Display monitoring results through a mobile application.',
+  'Record and review historical sensor readings.',
+  'Track filtration cycles.',
+  'Help users observe changes in water clarity.',
+];
+
+const workflow = [
+  ['Filtration', 'Water passes through the bamboo charcoal filtration system.'],
+  ['Sensing', 'The turbidity sensor detects changes in water clarity.'],
+  ['Processing', 'The ESP32 processes the sensor readings.'],
+  ['Transmission', 'MQTT transmits the readings.'],
+  ['Storage', 'Supabase stores monitoring data.'],
+  ['Application', 'AquaSense displays readings and historical information.'],
+];
 
 const features = [
-  ['activity', 'Real-Time Turbidity Monitoring', 'View the latest sensor value and reported status.'],
-  ['trend', 'Live Monitoring Graph', 'Follow recent readings as new data arrives.'],
-  ['history', 'Historical Graph', 'Review stored readings across time periods.'],
-  ['refresh', 'Filtration Cycle Tracking', 'Manually record each pass through the filter.'],
-  ['clock', 'Filtration History', 'Review cycle timing and associated readings.'],
-  ['bell', 'Alerts and Notifications', 'See alert records created from sensor status changes.'],
+  ['activity', 'Real-time turbidity monitoring'],
+  ['history', 'Sensor reading history'],
+  ['trend', 'Graphical monitoring'],
+  ['cpu', 'Device status monitoring'],
+  ['bell', 'Alerts'],
+  ['refresh', 'Manual filtration cycle tracking'],
+  ['wifiOff', 'Offline functionality where supported'],
 ];
-const steps = [
-  'Water passes through the filtration system.',
-  'The turbidity sensor measures the water.',
-  'The ESP32-S3 processes the sensor reading.',
-  'The ESP32-S3 sends the reading to Supabase.',
-  'AquaSense receives and displays the data.',
-  'Users review readings and filtration history.',
+
+const hardware = [
+  'ESP32-S3',
+  'DFRobot turbidity sensor',
+  'OLED display',
+  'Bamboo charcoal filtration system',
 ];
+
+const software = [
+  'React Native',
+  'Expo',
+  'Supabase',
+  'MQTT',
+  'Bluetooth Low Energy',
+  'Arduino C++',
+];
+
+const researchers = [
+  'Rachel Ruiz',
+  'Angelyn P. Tabuada',
+  'Jake Wally S. Retardo',
+  'John Mark R. Fajardo',
+  'Jhon Chinric B. Elayron',
+];
+
+function initialsFor(name) {
+  const words = name.split(/\s+/).filter((word) => word.length > 1);
+  return words.length > 1
+    ? `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase()
+    : name.slice(0, 1).toUpperCase();
+}
+
+function appVersion() {
+  return Constants.expoConfig?.version || Constants.nativeAppVersion || 'Unavailable';
+}
+
+function buildNumber() {
+  return Constants.nativeBuildVersion
+    || Constants.expoConfig?.android?.versionCode?.toString()
+    || 'Not configured';
+}
 
 export default function AboutScreen({ onBack }) {
   const { dark } = useTheme();
-  const colors = getColors(dark);
+  const palette = getColors(dark);
+
   return (
-    <ScrollView style={[styles.screen, { backgroundColor: colors.background }]} contentContainerStyle={styles.content}>
-      <Pressable onPress={onBack} accessibilityRole="button" style={styles.back}>
-        <Icon name="arrowLeft" size={20} color={colors.link} /><Text style={{ color: colors.link, fontWeight: '600' }}>Back</Text>
+    <ScrollView
+      style={[styles.screen, { backgroundColor: palette.background }]}
+      contentContainerStyle={styles.content}
+      showsVerticalScrollIndicator={false}
+    >
+      <Pressable
+        onPress={onBack}
+        accessibilityRole="button"
+        accessibilityLabel="Back"
+        style={styles.back}
+      >
+        <Icon name="arrowLeft" size={18} color={palette.link} />
+        <Text style={[styles.backText, { color: palette.link }]}>Back</Text>
       </Pressable>
-      <View style={[styles.hero, { backgroundColor: colors.primary }]}>
-        <Icon name="droplets" size={34} color="#fff" />
-        <Text style={styles.heroTitle}>About AquaSense</Text>
-        <Text style={styles.heroSub}>Smarter Water Monitoring, Better Filtration.</Text>
+
+      <View style={[styles.hero, { backgroundColor: palette.brandSurface }]}>
+        <View style={[styles.logo, { backgroundColor: dark ? palette.card : '#FFFFFF' }]}>
+          <Icon name="droplets" size={27} color={palette.primary} />
+        </View>
+        <Text style={[styles.appName, { color: palette.brandText }]}>AquaSense</Text>
+        <Text style={[styles.projectLabel, { color: palette.brandSubtext }]}>ACADEMIC RESEARCH PROJECT</Text>
+        <Text style={[styles.researchTitle, { color: palette.brandText }]}>
+          Bamboo Charcoal Water Filtration System with Turbidity Sensor
+        </Text>
+        <View style={[styles.heroDivider, { backgroundColor: palette.brandSubtext }]} />
+        <Text style={[styles.institution, { color: palette.brandText }]}>
+          Davao Oriental State University
+        </Text>
+        <Text style={[styles.department, { color: palette.brandSubtext }]}>
+          Bachelor of Science in Information Technology (BSIT)
+        </Text>
       </View>
 
-      <Text style={[styles.sectionTitle, { color: colors.textStrong }]}>About the project</Text>
-      <Text style={[styles.paragraph, { color: colors.mutedText }]}>AquaSense is a monitoring application for a water filtration research project. It was developed to make turbidity readings and filtration progress easier to observe, including when water is manually returned through the filter for another pass. The project aims to help users follow sensor readings, record filtration cycles, and review how readings change over time. Turbidity readings alone do not establish that water is safe to use.</Text>
+      <Section title="About the Research" palette={palette}>
+        <Text style={[styles.body, { color: palette.text }]}>
+          This project focuses on a bamboo charcoal water filtration system integrated with a
+          turbidity sensor. The system monitors changes in water clarity and provides sensor
+          readings through the AquaSense mobile application, where users can review current and
+          historical monitoring information.
+        </Text>
+        <View style={[styles.notice, { backgroundColor: palette.softSurface }]}>
+          <Icon name="info" size={17} color={palette.link} />
+          <Text style={[styles.noticeText, { color: palette.textStrong }]}>
+            Turbidity readings describe water clarity; they do not prove that water is safe to drink.
+          </Text>
+        </View>
+      </Section>
 
-      <Text style={[styles.sectionTitle, { color: colors.textStrong }]}>Features</Text>
-      <View style={styles.grid}>
-        {features.map(([icon, title, description]) => (
-          <View key={title} style={[styles.feature, shadow, { backgroundColor: colors.card }]}>
-            <View style={[styles.iconBox, { backgroundColor: colors.softBlue }]}><Icon name={icon} size={19} color={colors.accent} /></View>
-            <Text style={[styles.featureTitle, { color: colors.textStrong }]}>{title}</Text>
-            <Text style={[styles.featureBody, { color: colors.mutedText }]}>{description}</Text>
-          </View>
-        ))}
-      </View>
+      <Section title="Research Objectives" palette={palette}>
+        <Card palette={palette}>
+          {objectives.map((objective, index) => (
+            <View
+              key={objective}
+              style={[
+                styles.listRow,
+                index < objectives.length - 1 && { borderBottomColor: palette.divider },
+              ]}
+            >
+              <Icon name="checkCircle" size={18} color={palette.accent} />
+              <Text style={[styles.listText, { color: palette.textStrong }]}>{objective}</Text>
+            </View>
+          ))}
+        </Card>
+      </Section>
 
-      <Text style={[styles.sectionTitle, { color: colors.textStrong }]}>How it works</Text>
-      <View style={[styles.steps, { backgroundColor: colors.card }]}>
-        {steps.map((step, index) => (
-          <View key={step} style={styles.step}>
-            <View style={[styles.number, { backgroundColor: colors.softBlue }]}><Text style={{ color: colors.link, fontWeight: '700' }}>{index + 1}</Text></View>
-            <Text style={[styles.stepText, { color: colors.text }]}>{step}</Text>
-          </View>
-        ))}
-      </View>
+      <Section title="System Overview" palette={palette}>
+        <Text style={[styles.sectionIntro, { color: palette.mutedText }]}>
+          From filtration to mobile monitoring
+        </Text>
+        <View style={styles.workflow}>
+          {workflow.map(([title, description], index) => (
+            <WorkflowStep
+              key={title}
+              number={index + 1}
+              title={title}
+              description={description}
+              last={index === workflow.length - 1}
+              palette={palette}
+            />
+          ))}
+        </View>
+      </Section>
 
-      <Text style={[styles.sectionTitle, { color: colors.textStrong }]}>Meet the team</Text>
-      {teamMembers.map((member) => (
-        <View key={member.id} style={[styles.person, shadow, { backgroundColor: colors.card }]}>
-          {member.photo ? <Image source={{ uri: member.photo }} style={styles.avatar} /> : <View style={[styles.avatar, styles.avatarEmpty, { backgroundColor: colors.softBlue }]}><Icon name="user" size={30} color={colors.accent} /></View>}
-          <Text style={[styles.personName, { color: colors.textStrong }]}>{member.name}</Text>
-          <Text style={{ color: colors.link, marginTop: 3 }}>{member.role}</Text>
-          <Text style={[styles.personBody, { color: colors.mutedText }]}>{member.biography}</Text>
-          <Text style={[styles.personName, { color: colors.textStrong, marginTop: 12 }]}>Project contribution</Text>
-          <Text style={[styles.personBody, { color: colors.mutedText }]}>{member.contribution}</Text>
-          {member.socialLinks?.filter((link) => link.url).map((link) => <Text key={link.url} style={{ color: colors.link }}>{link.label}</Text>)}
+      <Section title="System Features" palette={palette}>
+        <Card palette={palette}>
+          {features.map(([icon, label], index) => (
+            <View
+              key={label}
+              style={[
+                styles.featureRow,
+                index < features.length - 1 && { borderBottomColor: palette.divider },
+              ]}
+            >
+              <View style={[styles.featureIcon, { backgroundColor: palette.softSurface }]}>
+                <Icon name={icon} size={17} color={palette.neutralText} />
+              </View>
+              <Text style={[styles.featureText, { color: palette.textStrong }]}>{label}</Text>
+            </View>
+          ))}
+        </Card>
+      </Section>
+
+      <Section title="Hardware and Technologies" palette={palette}>
+        <Card palette={palette}>
+          <Subheading title="Hardware" palette={palette} />
+          <TagList items={hardware} palette={palette} />
+          <View style={[styles.groupDivider, { backgroundColor: palette.divider }]} />
+          <Subheading title="Software" palette={palette} />
+          <TagList items={software} palette={palette} />
+        </Card>
+      </Section>
+
+      <Section title="Research Team" palette={palette}>
+        <Text style={[styles.sectionIntro, { color: palette.mutedText }]}>
+          Davao Oriental State University · BSIT
+        </Text>
+        <View style={styles.people}>
+          {researchers.map((name) => (
+            <PersonCard key={name} name={name} role="Researcher" palette={palette} />
+          ))}
+        </View>
+      </Section>
+
+      <Section title="Mobile Application Developer" palette={palette}>
+        <PersonCard
+          name="Jhon Francis P. Dela Cruz"
+          role="Mobile Application and System Developer"
+          description="Responsible for the AquaSense mobile application and its software integration with the monitoring system."
+          developer
+          palette={palette}
+        />
+      </Section>
+
+      <Section title="Project Limitations" palette={palette}>
+        <Card palette={palette}>
+          <Limitation text="The system monitors turbidity and does not measure every water quality parameter." palette={palette} />
+          <Limitation text="Turbidity readings do not independently determine drinking-water safety." palette={palette} />
+          <Limitation text="Sensor calibration is necessary for meaningful measurements." palette={palette} />
+          <Limitation text="Filtration cycles are manually tracked." palette={palette} last />
+        </Card>
+      </Section>
+
+      <Section title="Project Credits" palette={palette}>
+        <Card palette={palette}>
+          <Text style={[styles.creditTitle, { color: palette.textStrong }]}>
+            Bamboo Charcoal Water Filtration System with Turbidity Sensor
+          </Text>
+          <Text style={[styles.creditText, { color: palette.mutedText }]}>
+            Davao Oriental State University
+          </Text>
+          <Text style={[styles.creditText, { color: palette.mutedText }]}>
+            Bachelor of Science in Information Technology
+          </Text>
+          <View style={[styles.groupDivider, { backgroundColor: palette.divider }]} />
+          <Text style={[styles.creditTitle, { color: palette.textStrong }]}>
+            AquaSense Mobile Application
+          </Text>
+          <Text style={[styles.creditText, { color: palette.mutedText }]}>
+            Version {appVersion()} · Build {buildNumber()}
+          </Text>
+        </Card>
+      </Section>
+    </ScrollView>
+  );
+}
+
+function Section({ title, palette, children }) {
+  return (
+    <View style={styles.section}>
+      <Text style={[styles.sectionTitle, { color: palette.textStrong }]}>{title}</Text>
+      {children}
+    </View>
+  );
+}
+
+function Card({ palette, children }) {
+  return (
+    <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+      {children}
+    </View>
+  );
+}
+
+function Subheading({ title, palette }) {
+  return <Text style={[styles.subheading, { color: palette.textStrong }]}>{title}</Text>;
+}
+
+function TagList({ items, palette }) {
+  return (
+    <View style={styles.tags}>
+      {items.map((item) => (
+        <View key={item} style={[styles.tag, { backgroundColor: palette.softSurface }]}>
+          <Text style={[styles.tagText, { color: palette.textStrong }]}>{item}</Text>
         </View>
       ))}
+    </View>
+  );
+}
 
-      <Text style={[styles.sectionTitle, { color: colors.textStrong }]}>Research information</Text>
-      <View style={[styles.info, { backgroundColor: colors.card }]}>
-        {[
-          ['Research title', projectInfo.researchTitle], ['Institution', projectInfo.institution],
-          ['Department', projectInfo.department], ['Academic program', projectInfo.program],
-          ['Research adviser', projectInfo.adviser], ['Acknowledgments', projectInfo.acknowledgments],
-        ].map(([label, value]) => (
-          <View key={label} style={styles.infoRow}>
-            <Text style={[styles.infoLabel, { color: colors.mutedText }]}>{label}</Text>
-            <Text style={[styles.infoValue, { color: colors.text }]}>{value}</Text>
-          </View>
-        ))}
+function WorkflowStep({ number, title, description, last, palette }) {
+  return (
+    <View style={styles.workflowRow}>
+      <View style={styles.markerColumn}>
+        <View style={[styles.marker, { backgroundColor: palette.softSurface }]}>
+          <Text style={[styles.markerText, { color: palette.link }]}>{number}</Text>
+        </View>
+        {!last ? <View style={[styles.connector, { backgroundColor: palette.border }]} /> : null}
       </View>
-      <Text style={[styles.copyright, { color: colors.mutedText }]}>{projectInfo.copyright}</Text>
-    </ScrollView>
+      <View style={[styles.workflowCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <Text style={[styles.workflowTitle, { color: palette.textStrong }]}>{title}</Text>
+        <Text style={[styles.workflowDescription, { color: palette.mutedText }]}>{description}</Text>
+      </View>
+    </View>
+  );
+}
+
+function PersonCard({ name, role, description, developer = false, palette }) {
+  return (
+    <View
+      style={[
+        styles.personCard,
+        { backgroundColor: palette.card, borderColor: palette.border },
+        developer && { borderColor: palette.accent, backgroundColor: palette.surface },
+      ]}
+    >
+      <View style={[styles.avatar, { backgroundColor: palette.softSurface }]}>
+        <Text style={[styles.avatarText, { color: palette.link }]}>{initialsFor(name)}</Text>
+      </View>
+      <View style={styles.personCopy}>
+        <Text style={[styles.personName, { color: palette.textStrong }]}>{name}</Text>
+        <Text style={[styles.personRole, { color: palette.accent }]}>{role}</Text>
+        {description ? (
+          <Text style={[styles.personDescription, { color: palette.mutedText }]}>{description}</Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function Limitation({ text, palette, last = false }) {
+  return (
+    <View style={[styles.limitation, !last && { borderBottomColor: palette.divider }]}>
+      <Icon name="info" size={17} color={palette.accent} />
+      <Text style={[styles.listText, { color: palette.text }]}>{text}</Text>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 36 },
-  back: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 10, alignSelf: 'flex-start' },
-  hero: { borderRadius: 20, paddingVertical: 24, paddingHorizontal: 20, alignItems: 'center' },
-  heroTitle: { color: '#fff', fontSize: 23, fontWeight: '700', marginTop: 8 },
-  heroSub: { color: '#EAF8FF', fontSize: 13, marginTop: 4, textAlign: 'center' },
-  sectionTitle: { fontSize: 17, fontWeight: '700', marginTop: 23, marginBottom: 10 },
-  paragraph: { fontSize: 14, lineHeight: 21 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  feature: { width: '48%', flexGrow: 1, borderRadius: 15, padding: 13, minHeight: 150 },
-  iconBox: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginBottom: 10 },
-  featureTitle: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
-  featureBody: { fontSize: 12, lineHeight: 17, marginTop: 5 },
-  steps: { borderRadius: 16, padding: 14, gap: 13 },
-  step: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  number: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  stepText: { flex: 1, fontSize: 13, lineHeight: 18 },
-  person: { borderRadius: 16, padding: 16, alignItems: 'center' },
-  avatar: { width: 76, height: 76, borderRadius: 38 },
-  avatarEmpty: { alignItems: 'center', justifyContent: 'center' },
-  personName: { fontSize: 15, fontWeight: '700', marginTop: 10 },
-  personBody: { fontSize: 13, lineHeight: 19, textAlign: 'center', marginTop: 7 },
-  info: { borderRadius: 16, paddingHorizontal: 15, paddingVertical: 4 },
-  infoRow: { paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#D6E2EC' },
-  infoLabel: { fontSize: 11, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4 },
-  infoValue: { fontSize: 13, lineHeight: 18, marginTop: 4 },
-  copyright: { fontSize: 11, textAlign: 'center', marginTop: 18 },
+  content: { paddingHorizontal: 18, paddingTop: 12, paddingBottom: 36, gap: 22 },
+  back: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 34, alignSelf: 'flex-start' },
+  backText: { fontSize: 13, fontWeight: '600' },
+  hero: { borderRadius: 20, padding: 22, alignItems: 'center' },
+  logo: { width: 52, height: 52, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  appName: { fontSize: 22, lineHeight: 28, fontWeight: '700', marginTop: 10 },
+  projectLabel: { fontSize: 10, lineHeight: 15, fontWeight: '700', letterSpacing: 1.15, marginTop: 13 },
+  researchTitle: { fontSize: 22, lineHeight: 29, fontWeight: '700', textAlign: 'center', marginTop: 9 },
+  heroDivider: { height: 1, width: 46, opacity: 0.55, marginVertical: 15 },
+  institution: { fontSize: 14, lineHeight: 20, fontWeight: '700', textAlign: 'center' },
+  department: { fontSize: 12, lineHeight: 18, textAlign: 'center', marginTop: 4, opacity: 0.94 },
+  section: { gap: 9 },
+  sectionTitle: { fontSize: 17, lineHeight: 23, fontWeight: '700' },
+  sectionIntro: { fontSize: 12, lineHeight: 17 },
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, paddingHorizontal: 15, paddingVertical: 7 },
+  body: { fontSize: 13, lineHeight: 20 },
+  notice: { flexDirection: 'row', alignItems: 'flex-start', gap: 9, padding: 12, borderRadius: 12, marginTop: 3 },
+  noticeText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: '500' },
+  listRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: StyleSheet.hairlineWidth },
+  listText: { flex: 1, fontSize: 12, lineHeight: 18 },
+  workflow: { gap: 0, marginTop: 2 },
+  workflowRow: { flexDirection: 'row', alignItems: 'stretch', gap: 10 },
+  markerColumn: { width: 28, alignItems: 'center' },
+  marker: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  markerText: { fontSize: 12, fontWeight: '700' },
+  connector: { width: 2, flex: 1, minHeight: 12, marginVertical: 3 },
+  workflowCard: { flex: 1, borderWidth: StyleSheet.hairlineWidth, borderRadius: 13, paddingHorizontal: 13, paddingVertical: 10, marginBottom: 9 },
+  workflowTitle: { fontSize: 12, fontWeight: '700', lineHeight: 17 },
+  workflowDescription: { fontSize: 11, lineHeight: 16, marginTop: 2 },
+  featureRow: { minHeight: 49, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: StyleSheet.hairlineWidth },
+  featureIcon: { width: 30, height: 30, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  featureText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: '500' },
+  subheading: { fontSize: 13, lineHeight: 19, fontWeight: '700', marginTop: 8, marginBottom: 8 },
+  tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, paddingBottom: 11 },
+  tag: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
+  tagText: { fontSize: 11, lineHeight: 15, fontWeight: '600' },
+  groupDivider: { height: StyleSheet.hairlineWidth, marginVertical: 3 },
+  people: { gap: 9 },
+  personCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 15, padding: 13 },
+  avatar: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontSize: 13, fontWeight: '700' },
+  personCopy: { flex: 1 },
+  personName: { fontSize: 13, lineHeight: 19, fontWeight: '700' },
+  personRole: { fontSize: 11, lineHeight: 16, fontWeight: '600', marginTop: 2 },
+  personDescription: { fontSize: 11, lineHeight: 16, marginTop: 5 },
+  limitation: { minHeight: 49, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  creditTitle: { fontSize: 13, lineHeight: 19, fontWeight: '700', marginTop: 8 },
+  creditText: { fontSize: 12, lineHeight: 18, marginTop: 3 },
 });
-

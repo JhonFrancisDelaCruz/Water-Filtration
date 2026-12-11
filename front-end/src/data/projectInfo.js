@@ -6,6 +6,6 @@ export default {
   program: '[Academic program]',
   adviser: '[Research adviser]',
   acknowledgments: '[Add project acknowledgments.]',
-  copyright: '© [Year] [Institution or research team].',
+  copyright: '[Year] and institution to be confirmed.',
 };
 

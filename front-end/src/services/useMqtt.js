@@ -1,80 +1,54 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import mqtt from 'mqtt';
-import { aquasenseDeviceId } from './supabase';
+import { isSupabaseConfigured, supabase } from './supabase';
+import { useDevice } from './deviceContext';
+import { matchesDevice, normalizeDeviceId } from './deviceScope';
+import {
+  normalizeNtuValue,
+  normalizeSensorVoltage,
+} from './ntuMeasurements';
 
 const MqttContext = createContext(null);
-const TOPIC = 'aquasense/turbidity';
 const MAX_LIVE_READINGS = 240;
 const MAX_SEEN_IDS = 1000;
-const wsUrl = process.env.EXPO_PUBLIC_EMQX_WS_URL || 'wss://xcc10f2a.ala.asia-southeast1.emqxsl.com:8084/mqtt';
-const username = process.env.EXPO_PUBLIC_EMQX_USERNAME;
-const password = process.env.EXPO_PUBLIC_EMQX_PASSWORD;
-const configured = Boolean(username && password && aquasenseDeviceId);
-let localReadingSequence = 0;
 
-function optionalNumber(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : NaN;
-}
+function mapReading(row, deviceId) {
+  if (!row || !matchesDevice(row, deviceId) || row.data_source !== 'physical_sensor') return null;
+  const value = Number(row.turbidity_value);
+  const sensorVoltage = normalizeSensorVoltage(row.sensor_voltage);
+  const ntuValue = normalizeNtuValue(row.ntu_value);
+  const timestamp = Date.parse(row.created_at);
+  if (!Number.isInteger(value) || value < 0 || value > 4095 || !Number.isFinite(timestamp)) return null;
 
-function normalizeMode(value) {
-  const mode = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (mode === 'analog' || mode === 'a') return 'analog';
-  if (mode === 'digital' || mode === 'd') return 'digital';
-  return null;
-}
-
-function normalizeMessage(topic, bytes) {
-  if (topic !== TOPIC) return null;
-  let body;
-  try { body = JSON.parse(bytes.toString()); } catch { return null; }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-
-  const mode = normalizeMode(body.mode);
-  const raw = optionalNumber(body.raw_adc ?? body.turbidity_value ?? body.turbidity);
-  const ntu = optionalNumber(body.ntu);
-  const voltage = optionalNumber(body.voltage);
-  const rawDigitalState = body.digitalState ?? body.digital_state;
-  const digitalState = rawDigitalState === null || rawDigitalState === undefined
-    ? null
-    : Number(rawDigitalState);
-  const timestamp = body.timestamp || body.recorded_at;
-  const createdAt = timestamp ? Date.parse(timestamp) : Date.now();
-  const deviceId = body.device_id || aquasenseDeviceId;
-  const readingId = body.reading_id;
-  const validId = typeof readingId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(readingId);
-  if (!aquasenseDeviceId || deviceId !== aquasenseDeviceId ||
-      (readingId && !validId) || !Number.isFinite(createdAt)) return null;
-
-  if (raw !== null && (!Number.isInteger(raw) || raw < 0 || raw > 4095)) return null;
-  if (ntu !== null && (!Number.isFinite(ntu) || ntu < 0)) return null;
-  if (voltage !== null && (!Number.isFinite(voltage) || voltage < 0 || voltage > 5)) return null;
-  if (digitalState !== null && digitalState !== 0 && digitalState !== 1) return null;
-  if (!mode && (raw === null || !Number.isInteger(raw))) return null;
-
-  const effectiveReadingId = readingId || `local-${Date.now()}-${++localReadingSequence}`;
+  const readingId = String(row.device_reading_id || row.reading_id || row.id || '');
+  if (!readingId) return null;
   return {
-    id: `mqtt:${effectiveReadingId}`,
-    device_reading_id: effectiveReadingId,
-    device_id: deviceId,
-    mode,
-    ntu: mode === 'digital' ? null : ntu,
-    voltage: mode === 'digital' ? null : voltage,
-    digital_state: mode === 'digital' ? digitalState : null,
-    turbidity_value: raw,
-    water_status: typeof body.water_status === 'string' ? body.water_status : 'Uncalibrated',
-    created_at: new Date(createdAt).toISOString(),
-    data_source: 'physical_sensor',
+    ...row,
+    id: `realtime:${readingId}`,
+    device_reading_id: readingId,
+    device_id: normalizeDeviceId(deviceId),
+    sensor_voltage: sensorVoltage,
+    ntu_value: sensorVoltage === null ? null : ntuValue,
+    mode: row.mode === 'analog' || row.mode === 'digital' ? row.mode : null,
+    ntu: row.mode === 'digital' ? null : row.ntu ?? null,
+    voltage: row.mode === 'digital' ? null : row.voltage ?? null,
+    digital_state: row.mode === 'digital' ? row.digital_state ?? null : null,
+    created_at: new Date(timestamp).toISOString(),
   };
 }
 
 export function MqttProvider({ children }) {
+  const { activeDeviceId } = useDevice();
   const [readings, setReadings] = useState([]);
-  const [status, setStatus] = useState(configured ? 'connecting' : 'unconfigured');
-  const [error, setError] = useState(configured ? '' : 'Set the read-only EMQX credentials and Supabase device ID in the local Expo environment.');
+  const [status, setStatus] = useState(isSupabaseConfigured ? 'unselected' : 'unconfigured');
+  const [subscriptionDeviceId, setSubscriptionDeviceId] = useState('');
+  const [error, setError] = useState('');
   const [now, setNow] = useState(0);
   const seenIds = useRef(new Set());
+  const activeDeviceIdRef = useRef(activeDeviceId);
+
+  useEffect(() => {
+    activeDeviceIdRef.current = activeDeviceId;
+  }, [activeDeviceId]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 5000);
@@ -82,67 +56,98 @@ export function MqttProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    if (!username || !password || !aquasenseDeviceId) {
+    let active = true;
+    const seenIdsForEffect = seenIds.current;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      setReadings([]);
+      seenIdsForEffect.clear();
+      setError('');
+    });
+    if (!isSupabaseConfigured || !supabase) {
+      Promise.resolve().then(() => {
+        setSubscriptionDeviceId('');
+        setStatus('unconfigured');
+        setError('Supabase Realtime is not configured.');
+      });
       return undefined;
     }
-    let active = true;
-    const clientId = `AquaSenseMobile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const client = mqtt.connect(wsUrl, {
-      clientId,
-      username,
-      password,
-      clean: true,
-      keepalive: 30,
-      connectTimeout: 12000,
-      reconnectPeriod: 3000,
-      reconnectOnConnackError: true,
-      forceNativeWebSocket: true,
-    });
+    if (!activeDeviceId) {
+      Promise.resolve().then(() => {
+        setSubscriptionDeviceId('');
+        setStatus('unselected');
+      });
+      return undefined;
+    }
 
-    client.on('connect', () => {
+    Promise.resolve().then(() => {
       if (!active) return;
-      client.subscribe(TOPIC, { qos: 0 }, (subscribeError) => {
-        if (!active) return;
-        if (subscribeError) {
-          setError('Could not subscribe to the turbidity topic.');
-          setStatus('error');
-        } else {
+      setSubscriptionDeviceId(activeDeviceId);
+      setStatus('connecting');
+    });
+    const channel = supabase.channel(`device-readings-${activeDeviceId}`)
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'sensor_readings',
+        filter: `device_id=eq.${activeDeviceId}`,
+      }, ({ new: row }) => {
+        if (!active || activeDeviceIdRef.current !== activeDeviceId) return;
+        const incoming = mapReading(row, activeDeviceId);
+        if (!incoming || seenIds.current.has(incoming.device_reading_id)) return;
+        seenIds.current.add(incoming.device_reading_id);
+        if (seenIds.current.size > MAX_SEEN_IDS) {
+          seenIds.current.delete(seenIds.current.values().next().value);
+        }
+        setNow(Date.now());
+        setReadings((current) => [...current, incoming]
+          .sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))
+          .slice(-MAX_LIVE_READINGS));
+      })
+      .subscribe((nextStatus) => {
+        if (!active || activeDeviceIdRef.current !== activeDeviceId) return;
+        if (nextStatus === 'SUBSCRIBED') {
           setError('');
           setStatus('connected');
+        } else if (nextStatus === 'CHANNEL_ERROR' || nextStatus === 'TIMED_OUT') {
+          setError('Supabase Realtime could not connect for the selected device.');
+          setStatus('error');
+        } else if (nextStatus === 'CLOSED') {
+          setStatus('disconnected');
+        } else {
+          setStatus('reconnecting');
         }
       });
-    });
-    client.on('message', (topic, payload) => {
-      if (!active) return;
-      const incoming = normalizeMessage(topic, payload);
-      if (!incoming || seenIds.current.has(incoming.device_reading_id)) return;
-      setNow(Date.now());
-      seenIds.current.add(incoming.device_reading_id);
-      if (seenIds.current.size > MAX_SEEN_IDS) {
-        seenIds.current.delete(seenIds.current.values().next().value);
-      }
-      setReadings((current) => {
-        return [...current, incoming]
-          .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
-          .slice(-MAX_LIVE_READINGS);
-      });
-    });
-    client.on('reconnect', () => active && setStatus('reconnecting'));
-    client.on('offline', () => active && setStatus('disconnected'));
-    client.on('close', () => active && setStatus('disconnected'));
-    client.on('error', () => {
-      if (!active) return;
-      setError('EMQX connection failed. Check the broker account, network, and topic permissions.');
-      setStatus('reconnecting');
-    });
+
     return () => {
       active = false;
-      client.end(true);
+      setReadings([]);
+      seenIdsForEffect.clear();
+      void supabase.removeChannel(channel);
     };
-  }, []);
+  }, [activeDeviceId]);
 
+  const scopedReadings = useMemo(
+    () => subscriptionDeviceId === activeDeviceId
+      ? readings.filter((reading) => matchesDevice(reading, activeDeviceId))
+      : [],
+    [activeDeviceId, readings, subscriptionDeviceId],
+  );
+  const scopedStatus = !isSupabaseConfigured
+    ? 'unconfigured'
+    : subscriptionDeviceId === activeDeviceId
+      ? status
+      : activeDeviceId ? 'connecting' : 'unselected';
+  const scopedError = !isSupabaseConfigured || subscriptionDeviceId === activeDeviceId ? error : '';
   const clear = useCallback(() => setReadings([]), []);
-  const value = useMemo(() => ({ readings, latest: readings[readings.length - 1] || null, status, error, clear, now }), [readings, status, error, clear, now]);
+  const value = useMemo(() => ({
+    readings: scopedReadings,
+    latest: scopedReadings[scopedReadings.length - 1] || null,
+    status: scopedStatus,
+    error: scopedError,
+    clear,
+    now,
+  }), [scopedReadings, scopedStatus, scopedError, clear, now]);
   return <MqttContext.Provider value={value}>{children}</MqttContext.Provider>;
 }
 

@@ -43,6 +43,39 @@ begin
     where schemaname = 'public'
       and tablename in ('devices', 'sensor_readings', 'filtration_cycles', 'alerts')
   loop
+    if not (case policy_row.tablename
+      when 'devices' then policy_row.policyname = any (array[
+        'aquasense_app_device_read',
+        'aquasense_app_device_read_authenticated',
+        'aquasense_viewer_device_read_anon',
+        'aquasense_assigned_devices_read'
+      ])
+      when 'sensor_readings' then policy_row.policyname = any (array[
+        'Allow app to read sensor readings',
+        'aquasense_app_readings_read',
+        'aquasense_app_readings_read_authenticated',
+        'aquasense_viewer_readings_read_anon',
+        'aquasense_assigned_readings_read'
+      ])
+      when 'filtration_cycles' then policy_row.policyname = any (array[
+        'aquasense_app_cycles_read',
+        'aquasense_app_cycles_read_authenticated',
+        'aquasense_viewer_cycles_read_anon',
+        'aquasense_assigned_cycles_read'
+      ])
+      when 'alerts' then policy_row.policyname = any (array[
+        'Allow app to read alerts',
+        'aquasense_app_alerts_read',
+        'aquasense_app_alerts_mark_read',
+        'aquasense_app_alerts_read_authenticated',
+        'aquasense_viewer_alerts_read_anon',
+        'aquasense_assigned_alerts_read'
+      ])
+      else false
+    end) then
+      raise exception 'Unreviewed RLS policy %.% exists; inspect it before replacing device-scoped policies',
+        policy_row.tablename, policy_row.policyname;
+    end if;
     execute format('drop policy %I on public.%I', policy_row.policyname, policy_row.tablename);
   end loop;
 end;
@@ -296,6 +329,10 @@ create table if not exists public.aquasense_enrollment_operators (
   enabled boolean not null default true,
   created_at timestamptz not null default now()
 );
+insert into public.aquasense_enrollment_operators (user_id, enabled)
+values ('e7d5ecb9-fa87-437d-9606-6e01070dc44b', true)
+on conflict (user_id) do update set enabled = true;
+
 alter table public.aquasense_enrollment_operators enable row level security;
 revoke all on public.aquasense_enrollment_operators from public, anon, authenticated;
 grant select, insert, update, delete

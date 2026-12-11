@@ -1,16 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, Pressable, TextInput, StyleSheet } from 'react-native';
-import Badge from '../components/Badge';
+import Button from '../components/Button';
 import TurbidityChart from '../components/TurbidityChart';
-import { TOP } from '../components/Header';
-import { colors, getColors, shadow, useTheme } from '../constants/theme';
+import NoDeviceState from '../components/NoDeviceState';
+import { useSafeTopInset } from '../components/Header';
+import { useThemedDialog } from '../components/ThemedDialog';
+import { getColors, shadow, useTheme } from '../constants/theme';
 import {
-  getReadingAverages, getReadingsPage, getRepresentativeReadings, isBackendConfigured,
+  clearDeviceReadingHistory, getReadingsPage, getRepresentativeReadings, isBackendConfigured,
 } from '../services/supabase';
 import {
-  queryOfflineReadingAverages, queryOfflineReadingsPage, queryOfflineRepresentativeReadings,
+  clearOfflineReadings, queryOfflineReadingsPage, queryOfflineRepresentativeReadings,
 } from '../services/offlineStorage';
 import { useAquasense } from '../services/useAquasense';
+import { classifyDataError } from '../services/networkErrors';
+import { formatNtuValue, normalizeNtuValue } from '../services/ntuMeasurements';
+import {
+  isValidSensorReading,
+  mergeSensorReadings,
+} from '../services/sensorReadings';
 
 const FILTERS = [
   { key: 'today', label: 'Today' },
@@ -56,21 +64,8 @@ function parseManilaDate(value, endOfDay = false) {
   return new Date(start + (endOfDay ? DAY_MS - 1 : 0));
 }
 
-function formatAdc(value) {
-  const adc = Number(value);
-  return Number.isFinite(adc) && adc >= 0 && adc <= 4095
-    ? `${adc.toLocaleString(undefined, { maximumFractionDigits: 1 })} ADC`
-    : '-- ADC';
-}
-
-function statusTone(status) {
-  if (status === 'Good') return 'green';
-  if (status === 'Poor') return 'red';
-  if (status === 'Warning') return 'yellow';
-  return 'blue';
-}
-
-function ReadingRow({ reading, palette, showSyncState = false }) {
+function ReadingRow({ reading, palette }) {
+  const ntu = normalizeNtuValue(reading.ntu_value);
   return (
     <View style={[styles.readingRow, { borderTopColor: palette.divider }]}>
       <View style={styles.readingDetails}>
@@ -86,37 +81,51 @@ function ReadingRow({ reading, palette, showSyncState = false }) {
           })}
         </Text>
         <View style={styles.badgeGroup}>
-          <Badge text={reading.water_status || 'Unknown'} tone={statusTone(reading.water_status)} />
-          {showSyncState ? (
-            <Badge text={reading.synced ? 'Synced' : 'Pending sync'} tone={reading.synced ? 'green' : 'yellow'} />
-          ) : null}
+          <Text style={[styles.measurementStatus, { color: palette.mutedText }]}>
+            {ntu === null ? 'NTU unavailable · calibration required or value not recorded' : 'Firmware-reported measurement'}
+          </Text>
         </View>
       </View>
       <Text style={[styles.readingValue, { color: palette.primary }]}>
-        {formatAdc(reading.turbidity_value)}
+        {formatNtuValue(ntu)}
       </Text>
     </View>
   );
 }
 
-export default function HistoryScreen() {
+export default function HistoryScreen({ onRegisterDevice }) {
   const { dark } = useTheme();
+  const showDialog = useThemedDialog();
   const palette = getColors(dark);
+  const topInset = useSafeTopInset();
   const {
+    activeDeviceId,
+    isOwner,
     readings: cloudLiveReadings,
     bleReadings,
     offlineReadings,
-    connectionMode,
-    unsyncedCount,
-    syncStatus,
-    syncError,
-    syncOfflineData,
-    isAdmin,
+    offlineModeEnabled,
+    backendStatus,
+    refresh,
+    clearLiveSensorReadings,
+    withOfflineSyncPaused,
   } = useAquasense();
   const [manualSource, setManualSource] = useState(null);
-  const autoSource = connectionMode === 'wifi_online' && isBackendConfigured ? 'cloud' : 'offline';
-  const source = manualSource ?? autoSource;
-  const liveReadings = source === 'offline' ? bleReadings : cloudLiveReadings;
+  const cloudUnavailableReason = !isBackendConfigured
+    ? 'Cloud history is unavailable because Supabase is not configured.'
+    : offlineModeEnabled
+      ? 'Cloud history is disabled while Offline Mode is on. Local history remains available.'
+      : backendStatus === 'connecting'
+        ? 'Connecting to cloud history…'
+        : backendStatus !== 'connected' && backendStatus !== 'reconnecting'
+          ? 'Cloud history is temporarily unavailable. Check your internet connection; local history remains available.'
+          : '';
+  const forcedOffline = offlineModeEnabled || !isBackendConfigured
+    || (backendStatus !== 'connected' && backendStatus !== 'reconnecting');
+  const source = forcedOffline ? 'offline' : manualSource ?? 'cloud';
+  const liveReadings = source === 'offline'
+    ? mergeSensorReadings(offlineReadings, bleReadings)
+    : cloudLiveReadings;
   const [nowMs, setNowMs] = useState(0);
   const [filter, setFilter] = useState('today');
   const [queryRange, setQueryRange] = useState(null);
@@ -127,9 +136,47 @@ export default function HistoryScreen() {
   const [page, setPage] = useState(0);
   const [records, setRecords] = useState([]);
   const [trendRecords, setTrendRecords] = useState([]);
+  const [recordsDeviceId, setRecordsDeviceId] = useState('');
+  const [recordsQueryKey, setRecordsQueryKey] = useState('');
+  const [errorDeviceId, setErrorDeviceId] = useState('');
   const [totalCount, setTotalCount] = useState(0);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [retryToken, setRetryToken] = useState(0);
+  const [historyRetrying, setHistoryRetrying] = useState(false);
+  const [cloudRetrying, setCloudRetrying] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const [clearHistoryNotice, setClearHistoryNotice] = useState('');
+  const [clearHistoryFailed, setClearHistoryFailed] = useState(false);
+  const queryKey = activeDeviceId && queryRange
+    ? JSON.stringify([
+      activeDeviceId,
+      source,
+      queryRange.from,
+      queryRange.to,
+      queryRange.includeLive,
+      queryRange.liveUntil,
+      viewAll,
+      page,
+    ])
+    : '';
+  const scopedRecords = useMemo(
+    () => recordsDeviceId === activeDeviceId && recordsQueryKey === queryKey ? records : [],
+    [activeDeviceId, recordsDeviceId, recordsQueryKey, queryKey, records],
+  );
+  const visibleTrendRecords = useMemo(
+    () => recordsDeviceId === activeDeviceId && recordsQueryKey === queryKey ? trendRecords : [],
+    [activeDeviceId, recordsDeviceId, recordsQueryKey, queryKey, trendRecords],
+  );
+  const visibleError = activeDeviceId && errorDeviceId === activeDeviceId ? error : '';
+  const visibleLoading = Boolean(activeDeviceId && queryRange && !visibleError && (
+    recordsDeviceId !== activeDeviceId
+    || recordsQueryKey !== queryKey
+    || (loading && !records.length && !trendRecords.length)
+  ));
+  const visibleTotalCount = recordsDeviceId === activeDeviceId && recordsQueryKey === queryKey
+    ? totalCount
+    : 0;
 
   useEffect(() => {
     const timer = setTimeout(() => setQueryRange(createPresetRange('today')), 0);
@@ -157,61 +204,83 @@ export default function HistoryScreen() {
   useEffect(() => {
     let active = true;
     const timer = setTimeout(async () => {
-      if (!queryRange) {
-        setRecords([]);
-        setTrendRecords([]);
-        setTotalCount(0);
+      if (!activeDeviceId || !queryRange) {
+        if (!activeDeviceId) {
+          setRecords([]);
+          setTrendRecords([]);
+          setRecordsDeviceId('');
+          setRecordsQueryKey('');
+          setTotalCount(0);
+        }
         setError('');
         setLoading(false);
+        setHistoryRetrying(false);
         return;
       }
 
       setLoading(true);
       setError('');
+      setErrorDeviceId('');
       const fetchPage = source === 'offline' ? queryOfflineReadingsPage : getReadingsPage;
       const fetchRepresentative = source === 'offline' ? queryOfflineRepresentativeReadings : getRepresentativeReadings;
-      const fetchAverages = source === 'offline' ? queryOfflineReadingAverages : getReadingAverages;
 
       try {
         if (viewAll) {
           const result = await fetchPage({
             ...queryRange,
+            deviceId: activeDeviceId,
             page,
             pageSize: PAGE_SIZE,
           });
           if (active) {
             setRecords(result.readings);
+            setTrendRecords([]);
+            setRecordsDeviceId(activeDeviceId);
+            setRecordsQueryKey(queryKey);
             setTotalCount(result.totalCount);
+            setError('');
+            setErrorDeviceId('');
           }
         } else {
-          const graphRequest = filter === 'custom'
-            ? fetchRepresentative({ ...queryRange, maxPoints: 30 })
-            : fetchAverages({
-              ...queryRange,
-              interval: filter === 'today' ? 'hour' : 'day',
-            });
-          const [latestResult, averages] = await Promise.all([
-            fetchPage({ ...queryRange, page: 0, pageSize: 5 }),
-            graphRequest,
+          const [latestResult, graphReadings] = await Promise.all([
+            fetchPage({ ...queryRange, deviceId: activeDeviceId, page: 0, pageSize: 5 }),
+            fetchRepresentative({ ...queryRange, deviceId: activeDeviceId, maxPoints: 60 }),
           ]);
           if (active) {
             setRecords([...latestResult.readings].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)));
-            setTrendRecords(filter === 'custom'
-              ? averages.map((reading) => ({
+            setRecordsDeviceId(activeDeviceId);
+            setRecordsQueryKey(queryKey);
+            setTrendRecords(graphReadings.flatMap((reading) => {
+              const ntu = normalizeNtuValue(reading.ntu_value);
+              return ntu === null ? [] : [{
                 id: reading.id,
+                device_reading_id: reading.device_reading_id || reading.id,
                 timestamp: reading.created_at,
-                value: Number(reading.turbidity_value),
+                value: ntu,
                 water_status: reading.water_status,
-                aggregation: 'reading',
-              }))
-              : averages);
+              }];
+            }));
             setTotalCount(latestResult.totalCount);
+            setError('');
+            setErrorDeviceId('');
           }
         }
       } catch (requestError) {
-        if (active) setError(requestError?.message || 'Could not load reading history.');
+        if (active) {
+          const dataError = classifyDataError(requestError);
+          console.error('[Data] History request failed', {
+            kind: dataError.kind,
+            code: requestError?.code || '',
+            status: Number(requestError?.status || requestError?.context?.status || 0),
+          });
+          setErrorDeviceId(activeDeviceId);
+          setError(dataError.message);
+        }
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setHistoryRetrying(false);
+        }
       }
     }, 0);
 
@@ -219,7 +288,7 @@ export default function HistoryScreen() {
       active = false;
       clearTimeout(timer);
     };
-  }, [queryRange, viewAll, page, filter, source, offlineReadings.length]);
+  }, [activeDeviceId, queryKey, queryRange, viewAll, page, filter, source, offlineReadings.length, retryToken]);
 
   const trendData = useMemo(() => {
     if (!queryRange) return [];
@@ -229,117 +298,63 @@ export default function HistoryScreen() {
       ? Math.max(queryEnd, Math.min(queryRange.liveUntil, nowMs))
       : queryEnd;
 
-    if (filter === 'custom') {
-      const points = new Map(trendRecords.map((reading) => [String(reading.id), reading]));
-      const singleDayRange = manilaDayStart(rangeStart) === manilaDayStart(displayEnd);
-      if (queryRange.includeLive) {
-        liveReadings.forEach((reading) => {
-          const time = Date.parse(reading.created_at);
-          const value = Number(reading.turbidity_value);
-          if (Number.isFinite(time)
-            && time > queryEnd
-            && time >= rangeStart
-            && time <= displayEnd
-            && Number.isFinite(value)
-            && value >= 0
-            && value <= 4095) {
-            points.set(String(reading.id), {
-              id: reading.id,
-              timestamp: reading.created_at,
-              value,
-              water_status: reading.water_status,
-              aggregation: 'reading',
-            });
-          }
-        });
-      }
-
-      return [...points.values()]
-        .filter((point) => {
-          const time = Date.parse(point.timestamp);
-          return Number.isFinite(time)
-            && time >= rangeStart
-            && time <= displayEnd
-            && Number.isFinite(point.value)
-            && point.value >= 0
-            && point.value <= 4095;
-        })
-        .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp) || String(a.id).localeCompare(String(b.id)))
-        .map((point) => {
-          const date = new Date(point.timestamp);
-          return {
-            ...point,
-            label: singleDayRange
-              ? date.toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-                timeZone: MANILA_TIME_ZONE,
-              })
-              : date.toLocaleDateString([], {
-                month: 'short',
-                day: 'numeric',
-                timeZone: MANILA_TIME_ZONE,
-              }),
-          };
-        });
+    const points = new Map(visibleTrendRecords.map((reading) => [
+      String(reading.device_reading_id || reading.id),
+      reading,
+    ]));
+    if (queryRange.includeLive && nowMs > 0) {
+      liveReadings.forEach((reading) => {
+        const time = Date.parse(reading.created_at);
+        if (Number.isFinite(time)
+          && time >= rangeStart
+          && time <= displayEnd
+          && isValidSensorReading(reading, nowMs)) {
+          const ntu = normalizeNtuValue(reading.ntu_value);
+          if (ntu === null) return;
+          const identity = String(reading.device_reading_id || reading.reading_id || reading.id);
+          const existing = points.get(identity);
+          if (existing && Date.parse(existing.timestamp) > time) return;
+          points.set(identity, {
+            id: reading.id,
+            device_reading_id: identity,
+            timestamp: reading.created_at,
+            value: ntu,
+            water_status: reading.water_status,
+          });
+        }
+      });
     }
 
-    const buckets = new Map(trendRecords.map((reading) => {
-      const time = Date.parse(reading.timestamp);
-      return [time, {
-        time,
-        sum: reading.value * (reading.count || 1),
-        count: reading.count || 1,
-        sampleTimestamp: reading.sampleTimestamp,
-        waterStatus: reading.water_status,
-        aggregation: reading.aggregation,
-      }];
-    }));
-
-    liveReadings.forEach((reading) => {
-      const time = Date.parse(reading.created_at);
-      const value = Number(reading.turbidity_value);
-      if (!Number.isFinite(time)
-        || time <= queryEnd
-        || time > displayEnd
-        || time < rangeStart
-        || !Number.isFinite(value)
-        || value < 0
-        || value > 4095) return;
-
-      const manilaDate = new Date(time + MANILA_OFFSET_MS);
-      if (filter === 'today') manilaDate.setUTCMinutes(0, 0, 0);
-      else manilaDate.setUTCHours(0, 0, 0, 0);
-      const bucketTime = manilaDate.getTime() - MANILA_OFFSET_MS;
-      const bucket = buckets.get(bucketTime) || { time: bucketTime, sum: 0, count: 0 };
-      bucket.sum += value;
-      bucket.count += 1;
-      if (!bucket.sampleTimestamp || time > Date.parse(bucket.sampleTimestamp)) {
-        bucket.sampleTimestamp = reading.created_at;
-        bucket.waterStatus = reading.water_status;
-      }
-      bucket.aggregation = filter === 'today' ? 'hour' : 'day';
-      buckets.set(bucketTime, bucket);
-    });
-
-    return [...buckets.values()]
-      .sort((a, b) => a.time - b.time)
-      .filter((bucket) => bucket.time >= rangeStart && bucket.time <= displayEnd)
-      .map((bucket) => {
-        const date = new Date(bucket.time);
+    const singleDayRange = manilaDayStart(rangeStart) === manilaDayStart(displayEnd);
+    return [...points.values()]
+      .filter((point) => {
+        const time = Date.parse(point.timestamp);
+        return Number.isFinite(time)
+          && time >= rangeStart
+          && time <= displayEnd
+          && Number.isFinite(point.value)
+          && point.value >= 0
+          && point.value <= 3000;
+      })
+      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp) || String(a.id).localeCompare(String(b.id)))
+      .map((point) => {
+        const date = new Date(point.timestamp);
         return {
-          timestamp: date.toISOString(),
-          value: bucket.sum / bucket.count,
-          count: bucket.count,
-          sampleTimestamp: bucket.sampleTimestamp,
-          water_status: bucket.waterStatus,
-          aggregation: bucket.aggregation,
-          label: filter === 'today'
-            ? date.toLocaleTimeString([], { hour: 'numeric', timeZone: MANILA_TIME_ZONE })
-            : date.toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: MANILA_TIME_ZONE }),
+          ...point,
+          label: singleDayRange
+            ? date.toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              timeZone: MANILA_TIME_ZONE,
+            })
+            : date.toLocaleDateString([], {
+              month: 'short',
+              day: 'numeric',
+              timeZone: MANILA_TIME_ZONE,
+            }),
         };
       });
-  }, [trendRecords, liveReadings, queryRange, filter, nowMs]);
+  }, [visibleTrendRecords, liveReadings, queryRange, nowMs]);
   const visibleRecords = useMemo(() => {
     if (!queryRange) return [];
     const rangeStart = Date.parse(queryRange.from);
@@ -351,7 +366,7 @@ export default function HistoryScreen() {
       const time = Date.parse(reading.created_at);
       return Number.isFinite(time) && time >= rangeStart && time <= displayEnd;
     };
-    const byId = new Map(records.filter(inRange).map((reading) => [String(reading.id), reading]));
+    const byId = new Map(scopedRecords.filter(inRange).map((reading) => [String(reading.id), reading]));
     if (!viewAll && queryRange.includeLive) {
       liveReadings.forEach((reading) => {
         const time = Date.parse(reading.created_at);
@@ -367,14 +382,14 @@ export default function HistoryScreen() {
     return [...byId.values()]
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
       .slice(0, viewAll ? PAGE_SIZE : 5);
-  }, [records, liveReadings, queryRange, viewAll, nowMs]);
-  const startItem = totalCount ? page * PAGE_SIZE + 1 : 0;
-  const endItem = Math.min((page + 1) * PAGE_SIZE, totalCount);
+  }, [scopedRecords, liveReadings, queryRange, viewAll, nowMs]);
+  const startItem = visibleTotalCount ? page * PAGE_SIZE + 1 : 0;
+  const endItem = Math.min((page + 1) * PAGE_SIZE, visibleTotalCount);
   const trendDescription = filter === 'today'
-    ? 'Hourly average · raw ADC counts'
+    ? 'Firmware-reported turbidity · today (NTU)'
     : filter === 'custom'
-      ? 'Raw readings · raw ADC counts'
-      : 'Daily average · raw ADC counts';
+      ? 'Firmware-reported turbidity · selected range (NTU)'
+      : 'Firmware-reported turbidity · selected range (NTU)';
 
   const selectFilter = (key) => {
     setFilter(key);
@@ -430,10 +445,98 @@ export default function HistoryScreen() {
     setViewAll((current) => !current);
   };
 
+  const retryHistory = () => {
+    if (!loading) {
+      setHistoryRetrying(true);
+      setRetryToken((current) => current + 1);
+    }
+  };
+
+  const retryCloudConnection = async () => {
+    if (cloudRetrying) return;
+    setCloudRetrying(true);
+    try {
+      await refresh();
+    } finally {
+      setCloudRetrying(false);
+    }
+  };
+
+  const clearHistory = async () => {
+    if (!activeDeviceId || !isOwner || clearingHistory || !isBackendConfigured) return;
+    setClearingHistory(true);
+    setClearHistoryNotice('');
+    setClearHistoryFailed(false);
+    try {
+      const { deletedCount, localClearError } = await withOfflineSyncPaused(
+        activeDeviceId,
+        async () => {
+          const { deletedCount: deleted } = await clearDeviceReadingHistory(activeDeviceId);
+          let localErrorMessage = '';
+          try {
+            await clearOfflineReadings(activeDeviceId);
+          } catch (localError) {
+            localErrorMessage = localError?.message || 'Local readings could not be removed.';
+          }
+
+          clearLiveSensorReadings(activeDeviceId);
+          setRecords([]);
+          setTrendRecords([]);
+          setRecordsDeviceId(activeDeviceId);
+          setRecordsQueryKey(queryKey);
+          setTotalCount(0);
+          setError('');
+          setErrorDeviceId('');
+          await refresh();
+          return { deletedCount: deleted, localClearError: localErrorMessage };
+        },
+      );
+      setClearHistoryFailed(Boolean(localClearError));
+      setClearHistoryNotice(localClearError
+        ? `Supabase cleared ${deletedCount} sensor reading(s), but local history could not be cleared: ${localClearError}`
+        : `Cleared ${deletedCount} sensor reading(s) from Supabase and this phone.`);
+    } catch (clearError) {
+      setClearHistoryFailed(true);
+      setClearHistoryNotice(clearError?.message || 'Could not clear sensor history.');
+    } finally {
+      setClearingHistory(false);
+    }
+  };
+
+  const confirmClearHistory = () => {
+    if (!activeDeviceId || !isOwner || clearingHistory || !isBackendConfigured) return;
+    showDialog(
+      'Clear all sensor history?',
+      'This permanently deletes every sensor reading for this device from Supabase and this phone, not just the selected date range. Alerts and filtration cycles will remain. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Clear History', style: 'destructive', onPress: () => { void clearHistory(); } },
+      ],
+    );
+  };
+
+  if (!activeDeviceId) {
+    return (
+      <ScrollView
+        style={[styles.screen, { backgroundColor: palette.background }]}
+        contentContainerStyle={[styles.content, { paddingTop: topInset + 28 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.header}>
+          <View style={styles.headerText}>
+            <Text style={[styles.title, { color: palette.textStrong }]}>Reading History</Text>
+            <Text style={[styles.subtitle, { color: palette.mutedText }]}>Historical sensor measurements</Text>
+          </View>
+        </View>
+        <NoDeviceState onRegisterDevice={onRegisterDevice} />
+      </ScrollView>
+    );
+  }
+
   return (
     <ScrollView
       style={[styles.screen, { backgroundColor: palette.background }]}
-      contentContainerStyle={[styles.content, { paddingTop: TOP + 28 }]}
+      contentContainerStyle={[styles.content, { paddingTop: topInset + 28 }]}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
     >
@@ -444,18 +547,45 @@ export default function HistoryScreen() {
           </Text>
           <Text style={[styles.subtitle, { color: palette.mutedText }]}>
             {source === 'offline'
-              ? 'Local Bluetooth offline readings stored on this phone'
+              ? 'Cached sensor readings stored on this phone'
               : viewAll
                 ? 'Historical sensor measurements'
                 : 'Turbidity trends and latest readings'}
           </Text>
         </View>
-        {viewAll && (
-          <Pressable onPress={toggleViewAll} accessibilityRole="button" style={styles.backButton}>
-            <Text style={[styles.backText, { color: palette.primary }]}>Back</Text>
-          </Pressable>
-        )}
+        <View style={styles.headerActions}>
+          {isOwner && (
+            <Pressable
+              onPress={confirmClearHistory}
+              disabled={clearingHistory || !isBackendConfigured}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: clearingHistory || !isBackendConfigured }}
+              style={[
+                styles.clearHistoryButton,
+                { borderColor: palette.danger },
+                (clearingHistory || !isBackendConfigured) && styles.disabledButton,
+              ]}
+            >
+              <Text style={[styles.clearHistoryText, { color: palette.danger }]}>
+                {clearingHistory ? 'Clearing…' : 'Clear History'}
+              </Text>
+            </Pressable>
+          )}
+          {viewAll && (
+            <Pressable onPress={toggleViewAll} accessibilityRole="button" style={styles.backButton}>
+              <Text style={[styles.backText, { color: palette.primary }]}>Back</Text>
+            </Pressable>
+          )}
+        </View>
       </View>
+      {clearHistoryNotice ? (
+        <Text
+          accessibilityRole="alert"
+          style={[styles.clearHistoryNotice, { color: clearHistoryFailed ? palette.danger : palette.mutedText }]}
+        >
+          {clearHistoryNotice}
+        </Text>
+      ) : null}
 
       <View style={styles.filterSection}>
         <Text style={[styles.filterLabel, { color: palette.mutedText }]}>DATA SOURCE</Text>
@@ -474,12 +604,14 @@ export default function HistoryScreen() {
                 }}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
+                disabled={forcedOffline && option.key === 'cloud'}
                 style={[
                   styles.filterButton,
-                  { backgroundColor: selected ? palette.primary : palette.card },
+                  { backgroundColor: selected ? palette.buttonBg : palette.card },
+                  forcedOffline && option.key === 'cloud' && { opacity: 0.5 },
                 ]}
               >
-                <Text style={[styles.filterText, { color: selected ? '#FFFFFF' : palette.text }]}>
+                <Text style={[styles.filterText, { color: selected ? palette.accentText : palette.text }]}>
                   {option.label}
                 </Text>
               </Pressable>
@@ -487,27 +619,42 @@ export default function HistoryScreen() {
           })}
         </View>
       </View>
-
-      {isAdmin && unsyncedCount > 0 ? (
-        <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
-          <View style={styles.sectionHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.cardTitle, { color: palette.textStrong }]}>
-                {syncStatus === 'syncing' ? 'Synchronizing Data…' : `${unsyncedCount} unsynced offline record${unsyncedCount === 1 ? '' : 's'}`}
-              </Text>
-              <Text style={[styles.cardSub, { color: palette.mutedText, marginBottom: 0 }]}>
-                {syncError || 'Offline readings remain separate from cloud records until synced.'}
-              </Text>
-            </View>
-            <Pressable
-              onPress={() => { void syncOfflineData(); }}
-              disabled={syncStatus === 'syncing'}
-              accessibilityRole="button"
-              style={[styles.applyButton, { marginTop: 0, backgroundColor: palette.primary }, syncStatus === 'syncing' && styles.disabledButton]}
-            >
-              <Text style={styles.applyText}>{syncStatus === 'syncing' ? 'Syncing…' : 'Sync Now'}</Text>
-            </Pressable>
-          </View>
+      {forcedOffline ? (
+        <View style={styles.cloudUnavailable}>
+          <Text style={[styles.cloudUnavailableText, { color: palette.mutedText }]} accessibilityRole="alert">
+            {cloudUnavailableReason}
+          </Text>
+          {!offlineModeEnabled && isBackendConfigured && backendStatus !== 'connecting' ? (
+            <Button
+              title={cloudRetrying ? 'Reconnecting…' : 'Retry cloud connection'}
+              icon="refresh"
+              variant="ghost"
+              height={40}
+              style={styles.retryButton}
+              loading={cloudRetrying}
+              disabled={cloudRetrying}
+              onPress={() => { void retryCloudConnection(); }}
+            />
+          ) : null}
+        </View>
+      ) : null}
+      {visibleError || historyRetrying ? (
+        <View style={styles.errorRetry}>
+          {visibleError ? (
+            <Text accessibilityRole="alert" style={[styles.errorText, { color: palette.danger }]}>
+              {visibleError}
+            </Text>
+          ) : null}
+          <Button
+            title={historyRetrying ? 'Retrying…' : 'Retry history'}
+            icon="refresh"
+            variant="ghost"
+            height={40}
+            style={styles.retryButton}
+            loading={historyRetrying}
+            disabled={loading || historyRetrying}
+            onPress={retryHistory}
+          />
         </View>
       ) : null}
 
@@ -524,10 +671,10 @@ export default function HistoryScreen() {
                 accessibilityState={{ selected }}
                 style={[
                   styles.filterButton,
-                  { backgroundColor: selected ? palette.primary : palette.card },
+                  { backgroundColor: selected ? palette.buttonBg : palette.card },
                 ]}
               >
-                <Text style={[styles.filterText, { color: selected ? '#FFFFFF' : palette.text }]}>
+                <Text style={[styles.filterText, { color: selected ? palette.accentText : palette.text }]}>
                   {option.label}
                 </Text>
               </Pressable>
@@ -537,7 +684,7 @@ export default function HistoryScreen() {
       </View>
 
       {filter === 'custom' && (
-        <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
+        <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
           <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Custom date range</Text>
           <View style={styles.dateFields}>
             <TextInput
@@ -565,52 +712,59 @@ export default function HistoryScreen() {
           <Pressable
             onPress={applyCustomRange}
             accessibilityRole="button"
-            style={[styles.applyButton, { backgroundColor: palette.primary }]}
+            style={[styles.applyButton, { backgroundColor: palette.buttonBg }]}
           >
-            <Text style={styles.applyText}>Apply range</Text>
+            <Text style={[styles.applyText, { color: palette.accentText }]}>Apply range</Text>
           </Pressable>
         </View>
       )}
 
       {!viewAll && (
         <>
-          <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
+          <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
             <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Turbidity trend</Text>
             <Text style={[styles.cardSub, { color: palette.mutedText }]}>
               {trendDescription}
             </Text>
-            {loading ? (
+            {visibleLoading ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Loading readings...</Text>
-            ) : error ? (
-              <Text style={[styles.message, { color: palette.danger }]}>{error}</Text>
             ) : (source === 'cloud' && !isBackendConfigured) ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Configure Supabase to load history.</Text>
             ) : !queryRange ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Apply a custom date range to view this trend.</Text>
             ) : trendData.length ? (
-              <TurbidityChart data={trendData} />
+              <TurbidityChart
+                key={activeDeviceId}
+                data={trendData}
+                unit="NTU"
+                maxValue={3000}
+              />
+            ) : visibleError ? (
+              <Text style={[styles.message, { color: palette.mutedText }]}>This trend could not be loaded. Retry above.</Text>
             ) : (
-              <Text style={[styles.message, { color: palette.mutedText }]}>No readings in this time range.</Text>
+              <Text style={[styles.message, { color: palette.mutedText }]}>
+                No NTU readings in this time range. Older readings without NTU are not converted.
+              </Text>
             )}
           </View>
 
-          <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
+          <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
             <View style={styles.sectionHeader}>
               <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Latest 5 readings</Text>
               <Pressable onPress={toggleViewAll} accessibilityRole="button" style={styles.viewAllButton}>
                 <Text style={[styles.viewAllText, { color: palette.primary }]}>View All</Text>
               </Pressable>
             </View>
-            {loading ? (
+            {visibleLoading ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Loading latest readings...</Text>
-            ) : error ? (
-              <Text style={[styles.message, { color: palette.danger }]}>{error}</Text>
             ) : (source === 'cloud' && !isBackendConfigured) ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Configure Supabase to load readings.</Text>
             ) : !queryRange ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>Apply a custom date range to view readings.</Text>
             ) : visibleRecords.length ? (
-              visibleRecords.map((reading) => <ReadingRow key={reading.id} reading={reading} palette={palette} showSyncState={source === 'offline'} />)
+              visibleRecords.map((reading) => <ReadingRow key={reading.id} reading={reading} palette={palette} />)
+            ) : visibleError ? (
+              <Text style={[styles.message, { color: palette.mutedText }]}>These readings could not be loaded. Retry above.</Text>
             ) : (
               <Text style={[styles.message, { color: palette.mutedText }]}>No readings in this time range.</Text>
             )}
@@ -619,21 +773,25 @@ export default function HistoryScreen() {
       )}
 
       {viewAll && (
-        <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
+        <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
           <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Historical readings</Text>
           <Text style={[styles.cardSub, { color: palette.mutedText }]}>
-            {loading ? 'Loading...' : `${totalCount.toLocaleString()} readings`}
+            {visibleLoading
+              ? 'Loading...'
+              : visibleError
+                ? 'History unavailable'
+                : `${visibleTotalCount.toLocaleString()} readings`}
           </Text>
-          {loading ? (
+          {visibleLoading ? (
             <Text style={[styles.message, { color: palette.mutedText }]}>Loading readings...</Text>
-          ) : error ? (
-            <Text style={[styles.message, { color: palette.danger }]}>{error}</Text>
           ) : (source === 'cloud' && !isBackendConfigured) ? (
             <Text style={[styles.message, { color: palette.mutedText }]}>Configure Supabase to load readings.</Text>
           ) : !queryRange ? (
             <Text style={[styles.message, { color: palette.mutedText }]}>Apply a custom date range to view readings.</Text>
           ) : visibleRecords.length ? (
-            visibleRecords.map((reading) => <ReadingRow key={reading.id} reading={reading} palette={palette} showSyncState={source === 'offline'} />)
+            visibleRecords.map((reading) => <ReadingRow key={reading.id} reading={reading} palette={palette} />)
+          ) : visibleError ? (
+            <Text style={[styles.message, { color: palette.mutedText }]}>These readings could not be loaded. Retry above.</Text>
           ) : (
             <Text style={[styles.message, { color: palette.mutedText }]}>No readings in this time range.</Text>
           )}
@@ -641,27 +799,27 @@ export default function HistoryScreen() {
           <View style={styles.pagination}>
             <Pressable
               onPress={() => setPage((current) => Math.max(0, current - 1))}
-              disabled={loading || page === 0 || !queryRange}
+              disabled={visibleLoading || page === 0 || !queryRange}
               accessibilityRole="button"
               style={[
                 styles.pageButton,
                 { backgroundColor: palette.surface },
-                (loading || page === 0 || !queryRange) && styles.disabledButton,
+                (visibleLoading || page === 0 || !queryRange) && styles.disabledButton,
               ]}
             >
               <Text style={[styles.pageText, { color: palette.text }]}>Previous</Text>
             </Pressable>
             <Text style={[styles.pageLabel, { color: palette.mutedText }]}>
-              {totalCount ? `${startItem}–${endItem} of ${totalCount}` : '0 readings'}
+              {visibleError ? 'History unavailable' : visibleTotalCount ? `${startItem}–${endItem} of ${visibleTotalCount}` : '0 readings'}
             </Text>
             <Pressable
               onPress={() => setPage((current) => current + 1)}
-              disabled={loading || endItem >= totalCount || !queryRange}
+              disabled={visibleLoading || endItem >= visibleTotalCount || !queryRange}
               accessibilityRole="button"
               style={[
                 styles.pageButton,
                 { backgroundColor: palette.surface },
-                (loading || endItem >= totalCount || !queryRange) && styles.disabledButton,
+                (visibleLoading || endItem >= visibleTotalCount || !queryRange) && styles.disabledButton,
               ]}
             >
               <Text style={[styles.pageText, { color: palette.text }]}>Next</Text>
@@ -674,12 +832,20 @@ export default function HistoryScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
+  screen: { flex: 1 },
   content: { paddingBottom: 96 },
   header: { marginHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headerText: { flex: 1 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   title: { fontSize: 24, fontWeight: '700' },
   subtitle: { fontSize: 11, marginTop: 2 },
+  clearHistoryButton: { paddingHorizontal: 9, paddingVertical: 8, borderRadius: 8, borderWidth: 1 },
+  clearHistoryText: { fontSize: 11, fontWeight: '700' },
+  clearHistoryNotice: { marginHorizontal: 12, marginTop: 8, fontSize: 11, lineHeight: 16 },
+  cloudUnavailable: { marginHorizontal: 12, marginTop: 8 },
+  cloudUnavailableText: { fontSize: 11, lineHeight: 16 },
+  errorRetry: { marginHorizontal: 12, marginTop: 10 },
+  retryButton: { alignSelf: 'flex-start', marginTop: 8, paddingHorizontal: 12 },
   backButton: { paddingHorizontal: 12, paddingVertical: 8 },
   backText: { fontSize: 13, fontWeight: '600' },
   filterSection: { marginHorizontal: 12, marginTop: 18 },
@@ -687,7 +853,7 @@ const styles = StyleSheet.create({
   filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   filterButton: { minHeight: 36, paddingHorizontal: 13, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   filterText: { fontSize: 11, fontWeight: '600' },
-  card: { marginHorizontal: 12, marginTop: 12, borderRadius: 16, padding: 14 },
+  card: { marginHorizontal: 12, marginTop: 12, borderRadius: 14, padding: 14 },
   cardTitle: { fontSize: 14, fontWeight: '600' },
   cardSub: { fontSize: 11, marginTop: 3, marginBottom: 8 },
   message: { fontSize: 12, lineHeight: 18, paddingVertical: 14 },
@@ -698,12 +864,13 @@ const styles = StyleSheet.create({
   readingDetails: { flex: 1, gap: 7, alignItems: 'flex-start' },
   badgeGroup: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   readingDate: { fontSize: 11 },
+  measurementStatus: { alignSelf: 'center', fontSize: 10 },
   readingValue: { fontSize: 13, fontWeight: '700' },
   dateFields: { flexDirection: 'row', gap: 8, marginTop: 12 },
   dateInput: { flex: 1, minWidth: 0, height: 42, borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, fontSize: 11 },
   errorText: { fontSize: 11, marginTop: 8 },
   applyButton: { alignSelf: 'flex-start', marginTop: 12, borderRadius: 9, paddingVertical: 10, paddingHorizontal: 14 },
-  applyText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  applyText: { fontSize: 12, fontWeight: '700' },
   pagination: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 18 },
   pageButton: { borderRadius: 8, paddingVertical: 9, paddingHorizontal: 11 },
   pageText: { fontSize: 11, fontWeight: '600' },

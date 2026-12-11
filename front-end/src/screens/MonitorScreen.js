@@ -1,71 +1,79 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { Animated, View, Text, ScrollView, StyleSheet, Pressable } from 'react-native';
 import Icon from '../components/Icon';
-import Header from '../components/Header';
+import Button from '../components/Button';
+import { useSafeTopInset } from '../components/Header';
 import Badge from '../components/Badge';
-import ConnectionBanner from '../components/ConnectionBanner';
-import SensorModePanel from '../components/SensorModePanel';
 import TurbidityChart from '../components/TurbidityChart';
 import FiltrationCycleSection from '../components/FiltrationCycleSection';
-import { colors, getColors, shadow, useTheme } from '../constants/theme';
+import NoDeviceState from '../components/NoDeviceState';
+import { getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
-import { formatReading, isBackendConfigured } from '../services/supabase';
-import { useAuth } from '../services/auth';
-
-function sensorState(latest, isFresh, isBleMode, bleSensorValid, bleSensorFault) {
+import { isBackendConfigured } from '../services/supabase';
+import {
+  formatNtuValue,
+  getTurbidityProgressWidth,
+  normalizeNtuValue,
+} from '../services/ntuMeasurements';
+import {
+  isSensorReadingStale,
+  isValidSensorReading,
+  mergeSensorReadings,
+  selectLatestSensorReading,
+} from '../services/sensorReadings';
+function sensorState(latest, isFresh, isBleMode, bleSensorValid, bleSensorFault, nowMs) {
   if (isBleMode && !bleSensorValid && bleSensorFault) return bleSensorFault;
   if (!latest) return 'Waiting for sensor data';
   if (isBleMode && !isFresh) return 'Notifications stale';
+  if (isSensorReadingStale(latest, nowMs)) return 'Stale reading';
   return isFresh ? 'Connected' : 'Device Offline';
 }
 
-function displayWaterStatus(status) {
-  switch (String(status || '').trim().toLowerCase()) {
-    case 'good':
-      return 'Good';
-    case 'warning':
-    case 'moderate':
-      return 'Moderate';
-    case 'poor':
-      return 'Poor';
-    case 'uncalibrated':
-      return 'Uncalibrated';
-    default:
-      return null;
-  }
-}
-
-export default function MonitorScreen() {
+export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
   const { dark } = useTheme();
-  const { isAdmin } = useAuth();
   const palette = getColors(dark);
+  const topInset = useSafeTopInset();
   const {
-    activeReadings: readings,
-    activeLatest: latest,
+    activeReadings: storedReadings,
     activeActivity: activity,
     connectionMode,
+    offlineModeEnabled,
     bleStatus,
-    bleError,
-    deviceLinkState,
+    wifiOnline,
     bleSensorValid,
     bleSensorFault,
-    unsyncedCount,
-    syncStatus,
     loading,
     error,
-    lastSyncedAt,
-    backendStatus,
+    activeDeviceId,
+    refresh,
+    connectBle,
+    disconnectBle,
   } = useAquasense();
-  const { latest: mqttLatest, readings: mqttReadings } = useMqtt();
+  const { readings: mqttReadings } = useMqtt();
   const [nowMs, setNowMs] = useState(0);
+  const [bleBusy, setBleBusy] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const currentTimeMs = nowMs;
   const isBleMode = connectionMode === 'bluetooth_offline';
-  const reportedMode = mqttLatest?.mode === 'analog' || mqttLatest?.mode === 'digital'
-    ? mqttLatest.mode
+  const useCachedData = offlineModeEnabled || connectionMode !== 'wifi_online';
+  const readings = useMemo(() => {
+    if (!activeDeviceId) return [];
+    if (connectionMode !== 'wifi_online' || offlineModeEnabled) return storedReadings;
+    return mergeSensorReadings(storedReadings, mqttReadings);
+  }, [activeDeviceId, connectionMode, offlineModeEnabled, storedReadings, mqttReadings]);
+  const latest = activeDeviceId
+    ? selectLatestSensorReading(readings, currentTimeMs)
     : null;
-  const activeMode = isBleMode ? 'analog' : reportedMode;
-  const sensor = sensorState(latest, activity.isOnline, isBleMode, bleSensorValid, bleSensorFault);
+  const sensor = sensorState(
+    latest,
+    activity.isOnline,
+    isBleMode,
+    bleSensorValid,
+    bleSensorFault,
+    currentTimeMs,
+  );
 
   useEffect(() => {
     const updateTime = () => setNowMs(Date.now());
@@ -79,316 +87,422 @@ export default function MonitorScreen() {
 
   const chartData = useMemo(() => {
     if (!nowMs || !readings.length) return [];
-    const cutoff = nowMs - 5 * 60 * 1000;
 
-    return readings
+    const actualPoints = readings
       .filter((reading) => {
         const timestamp = Date.parse(reading.created_at);
-        const value = Number(reading.turbidity_value);
         return Number.isFinite(timestamp)
-          && timestamp >= cutoff
-          && timestamp <= nowMs + 60000
-          && Number.isFinite(value)
-          && value >= 0
-          && value <= 4095;
+          && isValidSensorReading(reading, nowMs)
+          && timestamp <= nowMs + 60000;
       })
+      .filter((reading) => normalizeNtuValue(reading.ntu_value) !== null)
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
       .map((reading) => ({
-        id: reading.id,
-        label: new Date(reading.created_at).toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
+        id: reading.device_reading_id || reading.id,
+        device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: Number(reading.turbidity_value),
+        value: normalizeNtuValue(reading.ntu_value),
         water_status: reading.water_status,
       }));
+    return actualPoints;
   }, [nowMs, readings]);
 
-  const waterStatus = latest ? displayWaterStatus(latest.water_status) : null;
-  const statusLabel = waterStatus || (loading && !latest ? 'Loading...' : latest ? 'Status unavailable' : 'No reading');
-  const rawAdc = Number(latest?.turbidity_value);
-  const hasRawAdc = Number.isInteger(rawAdc) && rawAdc >= 0 && rawAdc <= 4095;
-  const waterStatusColors = waterStatus === 'Good'
-    ? {
-      background: dark ? '#214C38' : '#D3F0DF',
-      text: dark ? '#8FE2AE' : '#17703F',
+  const ntuValue = normalizeNtuValue(latest?.ntu_value);
+  const [progressTrackWidth, setProgressTrackWidth] = useState(0);
+  const progressWidth = getTurbidityProgressWidth(progressTrackWidth, ntuValue);
+  const [animatedProgressWidth] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    const animation = Animated.timing(animatedProgressWidth, {
+      toValue: progressWidth,
+      duration: 220,
+      useNativeDriver: false,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [animatedProgressWidth, progressWidth]);
+  const measurementColors = {
+    background: palette.softSurface,
+    text: palette.neutralText,
+    bar: palette.neutralIndicator,
+  };
+
+  const isCloudOnline = !offlineModeEnabled
+    && connectionMode === 'wifi_online'
+    && activity.isOnline
+    && wifiOnline;
+  const bleConnected = bleStatus === 'connected';
+  const measurementStatus = ntuValue === null
+    ? 'NTU unavailable · calibration required or reading invalid'
+    : 'Firmware-reported NTU';
+
+  const retryReading = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await refresh();
+    } finally {
+      setRetrying(false);
     }
-    : waterStatus === 'Moderate'
-      ? {
-        background: dark ? '#4A3A1D' : '#FEF3C7',
-        text: dark ? '#FCD34D' : '#A16207',
-      }
-      : waterStatus === 'Poor'
-        ? { background: palette.dangerBg, text: palette.danger }
-        : {
-          background: dark ? '#38434D' : '#E5E7EB',
-          text: dark ? '#CBD5E1' : '#4B5563',
-        };
+  };
+
+  const toggleBluetooth = async () => {
+    if (bleBusy) return;
+    setBleBusy(true);
+    try {
+      if (bleConnected) await disconnectBle();
+      else await connectBle();
+    } finally {
+      setBleBusy(false);
+    }
+  };
+
+  if (!activeDeviceId) {
+    return (
+      <ScrollView
+        style={[styles.screen, { backgroundColor: palette.background }]}
+        contentContainerStyle={[styles.content, { paddingTop: topInset + 28 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.header}>
+          <View style={styles.headerText}>
+            <Text style={[styles.headerTitle, { color: palette.textStrong }]}>Monitoring</Text>
+            <Text style={[styles.headerSubtitle, { color: palette.mutedText }]}>
+              Register a device to begin monitoring
+            </Text>
+          </View>
+        </View>
+        <NoDeviceState
+          description={error || undefined}
+          onRegisterDevice={onRegisterDevice}
+        />
+      </ScrollView>
+    );
+  }
 
   return (
     <ScrollView
       style={[styles.screen, { backgroundColor: palette.background }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: topInset + 28 }]}
       showsVerticalScrollIndicator={false}
     >
-      <Header subtitle="Real-time turbidity sensor monitoring" accessMode={isAdmin ? 'Admin' : 'Viewer'} />
-      <ConnectionBanner />
-
-      <View style={[styles.mainCard, shadow, { backgroundColor: palette.mintCard }]}>
-        <View style={styles.statusHeader}>
-          <Icon name="droplets" size={24} color={palette.accent} strokeWidth={1.8} />
-          <Text style={[styles.mainLabel, { color: palette.textStrong }]}>
-            Water Quality Status
+      <View style={styles.header}>
+        <View style={styles.headerTopRow}>
+          <View style={styles.headerText}>
+            <Text style={[styles.headerTitle, { color: palette.textStrong }]}>Monitoring</Text>
+            <Text style={[styles.headerSubtitle, { color: palette.mutedText }]}>
+              {useCachedData && !isBleMode
+                ? 'Cached sensor readings and device status'
+                : 'Live turbidity and device status'}
+            </Text>
+          </View>
+          <View style={[
+            styles.modeBadge,
+            { backgroundColor: isCloudOnline ? palette.successBg : palette.neutralBg },
+          ]}>
+            <View style={[
+              styles.modeDot,
+              { backgroundColor: isCloudOnline ? palette.success : palette.inactive },
+            ]} />
+            <Text style={[styles.modeText, { color: isCloudOnline ? palette.success : palette.neutralText }]}>
+              {isCloudOnline ? 'Online Mode' : 'Offline Mode'}
+            </Text>
+          </View>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          disabled={bleBusy || bleStatus === 'connecting' || bleStatus === 'reconnecting'}
+          onPress={() => { void toggleBluetooth(); }}
+          style={[styles.headerBleButton, { backgroundColor: palette.softSurface, borderColor: palette.border }]}
+        >
+          <Icon
+            name="bluetooth"
+            size={16}
+            color={palette.link}
+            strokeWidth={2}
+          />
+          <Text style={[styles.headerBleText, { color: palette.link }]}>
+            {bleStatus === 'reconnecting'
+              ? 'Reconnecting…'
+              : bleBusy || bleStatus === 'connecting'
+              ? bleConnected ? 'Disconnecting…' : 'Connecting…'
+              : bleConnected
+                ? 'Disconnect Bluetooth'
+                : 'Connect Bluetooth'}
           </Text>
-          <View style={[styles.statusBadge, { backgroundColor: waterStatusColors.background }]}>
-            <Text style={[styles.statusBadgeText, { color: waterStatusColors.text }]}>
-              {statusLabel}
+        </Pressable>
+      </View>
+
+      <View style={[styles.mainCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+        <View style={styles.statusHeader}>
+          <View style={[styles.mainIcon, { backgroundColor: measurementColors.background }]}>
+            <Icon name="droplets" size={22} color={measurementColors.text} strokeWidth={1.8} />
+          </View>
+          <View style={styles.mainTitleBlock}>
+            <Text style={[styles.mainLabel, { color: palette.textStrong }]}>
+              Turbidity
+            </Text>
+            <Text style={[styles.statusReadingLabel, { color: palette.mutedText }]}>
+              Calculated by the ESP32 firmware
+            </Text>
+          </View>
+          <View style={[
+            styles.calibrationBadge,
+            {
+              backgroundColor: ntuValue === null
+                  ? palette.neutralBg
+                : palette.successBg,
+            },
+          ]}>
+            <Text style={[
+              styles.calibrationBadgeText,
+              {
+                color: ntuValue === null ? palette.mutedText : palette.success,
+              },
+            ]}>
+              {ntuValue === null ? 'NTU unavailable' : 'Measured'}
             </Text>
           </View>
         </View>
 
-        <Text style={[styles.statusReadingLabel, { color: palette.mutedText }]}>
-          {isBleMode
-            ? (activity.isOnline ? 'Live BLE turbidity reading - raw ADC' : 'Stale BLE turbidity reading - raw ADC')
-            : 'Latest turbidity reading - raw ADC'}
-        </Text>
-        <Text style={[styles.mainValue, { color: palette.value }]}>
-          {hasRawAdc ? formatReading(rawAdc) : '-- ADC'}
+        <Text style={[styles.mainValue, { color: ntuValue === null ? palette.mutedText : palette.value }]}>
+          {formatNtuValue(ntuValue)}
         </Text>
 
-        <Text style={[styles.timestamp, { color: palette.mutedText }]}>
-          {latest
-            ? `Last sensor reading: ${new Date(latest.created_at).toLocaleString()}`
-            : isBleMode
-              ? 'Waiting for BLE sensor notification...'
-              : loading
-                ? 'Loading latest sensor reading...'
-                : 'No sensor reading received yet'}
+        <View style={[styles.statusRow, { marginTop: 2 }]}>
+          <Text style={[styles.statusLabel, { color: measurementColors.text }]}>
+            {measurementStatus}
+          </Text>
+          {latest ? (
+            <Text style={[styles.timestampInline, { color: palette.mutedText }]}>
+              {latest.source_mode === 'ble_offline' ? 'Bluetooth' : useCachedData ? 'Cached' : 'Live'} · {new Date(latest.created_at).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </Text>
+          ) : null}
+        </View>
+        {ntuValue === null && onOpenCalibration ? (
+          <Button
+            title="Calibration guide"
+            icon="sliders"
+            variant="ghost"
+            height={40}
+            style={styles.calibrationButton}
+            onPress={onOpenCalibration}
+          />
+        ) : null}
+
+        <View
+          accessibilityRole="progressbar"
+          accessibilityLabel="Turbidity in NTU"
+          accessibilityValue={ntuValue === null
+            ? { min: 0, max: 3000 }
+            : { min: 0, max: 3000, now: ntuValue }}
+          onLayout={(event) => {
+            const nextWidth = event.nativeEvent.layout.width;
+            setProgressTrackWidth((current) => current === nextWidth ? current : nextWidth);
+          }}
+          style={[styles.progressTrack, { backgroundColor: palette.trackBg }]}
+        >
+          <Animated.View
+            style={[
+              styles.progressFill,
+              {
+                width: animatedProgressWidth,
+                backgroundColor: measurementColors.bar,
+              },
+            ]}
+          />
+        </View>
+        <View style={styles.progressLabels}>
+          <Text style={[styles.progressReference, { color: palette.mutedText }]}>0 NTU</Text>
+          <Text style={[styles.progressReference, { color: palette.mutedText }]}>3000 NTU</Text>
+        </View>
+        <Text style={[styles.infoCardSub, { color: palette.mutedText }]}>
+          Scale indicator only; NTU does not certify drinking-water safety.
         </Text>
       </View>
 
-      {reportedMode && !isBleMode ? (
-        <SensorModePanel mode={reportedMode} latest={mqttLatest} readings={mqttReadings} />
-      ) : (
-        <>
-      <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
+      <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
         <View style={styles.titleRow}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.cardTitle, { color: palette.textStrong }]}>
-              Live turbidity graph
+              {useCachedData && !isBleMode ? 'Cached turbidity graph' : 'Live turbidity graph'}
             </Text>
 
             <Text style={[styles.cardSub, { color: palette.mutedText }]}>
               {isBleMode
-                ? `Bluetooth Offline Mode - ${chartData.length} BLE readings (last 5 min)`
+                ? `Bluetooth NTU readings · ${chartData.length} points`
+                : useCachedData
+                    ? `Cached NTU readings · ${chartData.length} points`
                 : error ||
-                  (isBackendConfigured
-                    ? `Last five minutes - ${chartData.length} sensor readings`
-                    : 'Configure the Supabase device ID to identify the sensor.')}
+                  (!isBackendConfigured
+                    ? 'Configure Supabase to identify sensor data.'
+                    : !activeDeviceId
+                      ? 'Select an authorized device to view sensor data.'
+                      : `Firmware-reported NTU · ${chartData.length} points`)}
             </Text>
           </View>
 
           <Badge
             text={sensor}
-            tone={activity.isOnline ? 'green' : (isBleMode && bleSensorFault) ? 'yellow' : latest ? 'red' : 'blue'}
+            tone={sensor === 'Stale reading'
+              ? 'yellow'
+              : (isBleMode && bleSensorValid) || activity.isOnline ? 'green' : (isBleMode && bleSensorFault) ? 'yellow' : latest ? 'red' : 'info'}
             style={styles.liveBadge}
           />
         </View>
+        {error && !isBleMode ? (
+          <Button
+            title="Retry sensor data"
+            icon="refresh"
+            variant="ghost"
+            height={40}
+            style={styles.retryButton}
+            loading={retrying}
+            disabled={retrying || loading}
+            onPress={() => { void retryReading(); }}
+          />
+        ) : null}
 
         <View style={{ marginTop: 10 }}>
           {chartData.length > 0 ? (
-            <TurbidityChart data={chartData} />
+            <TurbidityChart
+              key={activeDeviceId}
+              data={chartData}
+              unit="NTU"
+              maxValue={3000}
+              maxGapMs={30000}
+            />
           ) : (
             <Text style={[styles.cardSub, styles.empty, { color: palette.mutedText }]}>
               {isBleMode
-                ? 'Listening for Bluetooth turbidity notifications...'
+                ? 'Listening for Bluetooth NTU notifications...'
+                : useCachedData
+                  ? 'No cached NTU readings are available. Older readings without NTU are not converted.'
                 : loading
                   ? 'Loading recent sensor readings...'
                   : error
                     ? 'Could not load recent readings.'
                     : !isBackendConfigured
                       ? 'Configure Supabase to view live sensor readings.'
-                      : 'No sensor readings in the last five minutes.'}
+                      : !activeDeviceId
+                        ? 'Select an authorized device to view live sensor readings.'
+                        : 'No firmware-reported NTU readings are available. Older readings without NTU are not converted.'}
             </Text>
           )}
         </View>
       </View>
-        </>
-      )}
 
-      <View style={{ marginTop: 12 }}>
+      <View style={{ marginHorizontal: 12, marginTop: 12 }}>
         <FiltrationCycleSection />
       </View>
 
-      <View style={[styles.card, shadow, { backgroundColor: palette.card }]}>
-        <Text style={[styles.cardTitle, { color: palette.textStrong }]}>
-          Connection details
-        </Text>
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            Active mode
+      <View style={styles.twoColumnRow}>
+        <View style={[styles.infoCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+          <Text style={[styles.infoCardLabel, { color: palette.mutedText }]}>NTU status</Text>
+          <Text style={[
+            styles.infoCardValue,
+            {
+              color: ntuValue === null ? palette.mutedText : palette.textStrong,
+              fontSize: 16,
+              lineHeight: 22,
+            },
+          ]}>
+            {measurementStatus}
           </Text>
-          <Text style={[styles.infoValue, { color: connectionMode === 'disconnected' ? palette.danger : palette.accent }]}>
-            {connectionMode === 'bluetooth_offline'
-              ? 'Bluetooth Offline'
-              : connectionMode === 'wifi_online'
-                ? 'Wi-Fi Online'
-                : 'Disconnected'}
-          </Text>
-        </View>
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            Sensor data
-          </Text>
-          <Text style={[styles.infoValue, { color: activity.isOnline ? palette.success : palette.danger }]}>
-            {sensor}
+          <Text style={[styles.infoCardSub, { color: palette.mutedText }]}>
+            {ntuValue === null ? 'Check firmware V_CLEAR calibration and latest reading' : 'Received from ESP32 firmware'}
           </Text>
         </View>
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            Sensor output mode
+        <View style={[styles.infoCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+          <Text style={[styles.infoCardLabel, { color: palette.mutedText }]}>Last Reading</Text>
+          <Text style={[styles.infoCardValue, { color: palette.textStrong, fontSize: 16, lineHeight: 22 }]}>
+            {latest
+              ? new Date(latest.created_at).toLocaleString([], {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+              : '--'}
           </Text>
-          <Text style={[styles.infoValue, { color: palette.mutedText }]}>
-            {activeMode === 'analog'
-              ? 'Analog (raw ADC)'
-              : activeMode === 'digital'
-                ? 'Digital (Threshold)'
-                : 'Unknown - sensor mode not reported'}
-          </Text>
-        </View>
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            Bluetooth connection
-          </Text>
-          <Text style={[styles.infoValue, { color: palette.text }]}>
-            {bleStatus}
-          </Text>
-        </View>
-
-        {isBleMode ? (
-          <View style={styles.infoRow}>
-            <Text style={[styles.infoLabel, { color: palette.text }]}>
-              Sensor validity
-            </Text>
-            <Text style={[styles.infoValue, { color: bleSensorValid ? palette.success : palette.danger }]}>
-              {bleSensorValid ? 'Valid' : (bleSensorFault || 'Invalid')}
-            </Text>
-          </View>
-        ) : null}
-
-        {bleError && bleStatus !== 'connected' ? (
-          <View style={styles.infoRow}>
-            <Text style={[styles.infoLabel, { color: palette.text }]}>
-              Bluetooth error
-            </Text>
-            <Text style={[styles.infoValue, { color: palette.danger }]}>
-              {bleError}
-            </Text>
-          </View>
-        ) : null}
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            ESP32 Wi-Fi
-          </Text>
-          <Text style={[styles.infoValue, {
-            color: !deviceLinkState
-              ? palette.mutedText
-              : deviceLinkState.wifi ? palette.success : palette.danger,
-          }]}>
-            {!deviceLinkState ? 'Unknown' : deviceLinkState.wifi ? 'Connected' : 'Disconnected'}
-          </Text>
-        </View>
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            ESP32 MQTT
-          </Text>
-          <Text style={[styles.infoValue, {
-            color: !deviceLinkState
-              ? palette.mutedText
-              : deviceLinkState.mqtt ? palette.success : palette.danger,
-          }]}>
-            {!deviceLinkState ? 'Unknown' : deviceLinkState.mqtt ? 'Connected' : 'Disconnected'}
-          </Text>
-        </View>
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            Supabase connection
-          </Text>
-          <Text style={[styles.infoValue, { color: palette.text }]}>
-            {backendStatus}
-          </Text>
-        </View>
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            Last sensor reading
-          </Text>
-          <Text style={[styles.infoValue, { color: palette.text }]}>
-            {activity.lastSeen
-              ? activity.lastSeen.toLocaleString()
-              : 'Waiting for first reading'}
-          </Text>
-        </View>
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            Offline sync queue
-          </Text>
-          <Text style={[styles.infoValue, { color: palette.text }]}>
-            {syncStatus === 'syncing'
-              ? 'Synchronizing Data...'
-              : unsyncedCount > 0
-                ? `${unsyncedCount} pending`
-                : 'All synced'}
-          </Text>
-        </View>
-
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: palette.text }]}>
-            App sync
-          </Text>
-          <Text style={[styles.infoValue, { color: palette.text }]}>
-            {lastSyncedAt
-              ? lastSyncedAt.toLocaleTimeString()
-              : 'Not connected'}
-          </Text>
+          <Text style={[styles.infoCardSub, { color: palette.mutedText }]}>Sensor timestamp</Text>
         </View>
       </View>
-
-      <Text style={[styles.disclaimer, { color: palette.mutedText }]}>
-        {reportedMode || waterStatus
-          ? 'Turbidity thresholds are indicators only; the sensor requires calibration and does not by itself establish drinking-water safety.'
-          : 'Readings are raw ADC values, not NTU. Turbidity alone does not determine whether water is safe to drink.'}
-      </Text>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
+  screen: { flex: 1 },
   content: { paddingBottom: 96 },
-  mainCard: { marginHorizontal: 12, borderRadius: 20, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 18 },
-  statusHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-  mainLabel: { flex: 1, minWidth: 120, fontSize: 14, fontWeight: '600' },
-  statusBadge: { borderRadius: 20, paddingHorizontal: 12, paddingVertical: 5 },
-  statusBadgeText: { fontSize: 12, fontWeight: '700' },
-  statusReadingLabel: { marginTop: 14, fontSize: 11 },
-  mainValue: { fontSize: 36, fontWeight: '700', marginTop: 2 },
-  timestamp: { fontSize: 11, marginTop: 8, textAlign: 'center', paddingHorizontal: 10 },
-  card: { marginHorizontal: 12, marginTop: 12, borderRadius: 16, padding: 14 },
+  header: {
+    marginHorizontal: 12,
+    marginBottom: 10,
+  },
+  headerTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  headerText: { flex: 1 },
+  headerTitle: { fontSize: 24, fontWeight: '700', letterSpacing: -0.5 },
+  headerSubtitle: { fontSize: 12, marginTop: 3 },
+  modeBadge: { height: 28, borderRadius: 14, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  modeDot: { width: 7, height: 7, borderRadius: 4 },
+  modeText: { fontSize: 10, fontWeight: '700' },
+  headerBleButton: {
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  headerBleText: { fontSize: 11, fontWeight: '700' },
+  mainCard: { marginHorizontal: 12, borderRadius: 18, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 16 },
+  statusHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  mainIcon: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  mainTitleBlock: { flex: 1, minWidth: 120 },
+  mainLabel: { fontSize: 14, fontWeight: '700' },
+  statusReadingLabel: { marginTop: 3, fontSize: 10, lineHeight: 14 },
+  calibrationBadge: { borderRadius: 12, paddingHorizontal: 8, paddingVertical: 5, maxWidth: 116 },
+  calibrationBadgeText: { fontSize: 9, fontWeight: '700', textAlign: 'center' },
+  mainValue: { fontSize: 52, lineHeight: 58, fontWeight: '800', marginTop: 14, letterSpacing: -1 },
+  statusRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  statusLabel: { flexShrink: 1, minWidth: 0, fontSize: 13, fontWeight: '700' },
+  timestampInline: { flexShrink: 1, maxWidth: '100%', fontSize: 10, textAlign: 'right' },
+  calibrationButton: { alignSelf: 'flex-start', marginTop: 10, paddingHorizontal: 12 },
+  progressTrack: {
+    width: '100%',
+    alignSelf: 'stretch',
+    flexDirection: 'row',
+    height: 10,
+    borderRadius: 5,
+    overflow: 'hidden',
+    marginTop: 14,
+  },
+  progressFill: { maxWidth: '100%', height: '100%', borderRadius: 5 },
+  progressLabels: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 7 },
+  progressReference: { fontSize: 9 },
+  twoColumnRow: { marginHorizontal: 12, marginTop: 12, flexDirection: 'row', gap: 8 },
+  infoCard: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 112,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 14,
+  },
+  infoCardLabel: { fontSize: 10, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.4 },
+  infoCardValue: { fontSize: 22, lineHeight: 30, fontWeight: '800', marginTop: 8 },
+  infoCardSub: { fontSize: 9, lineHeight: 13, marginTop: 4 },
+  card: { marginHorizontal: 12, marginTop: 12, borderRadius: 14, padding: 14 },
   titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
   cardTitle: { fontSize: 14, fontWeight: '600' },
   cardSub: { fontSize: 10, marginTop: 3, lineHeight: 15 },
   liveBadge: { paddingVertical: 2, flexShrink: 0 },
+  retryButton: { alignSelf: 'flex-start', marginTop: 8, paddingHorizontal: 12 },
   infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginTop: 14 },
   infoLabel: { flex: 1, fontSize: 12 },
   infoValue: { flexShrink: 1, fontSize: 12, textAlign: 'right' },

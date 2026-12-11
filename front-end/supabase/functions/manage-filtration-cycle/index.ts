@@ -1,10 +1,11 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient } from "@supabase/supabase-js";
 import {
-  canUseAdminCredential,
+  canUseOwnerCredential,
+  isSameCycleAuthorizationReplay,
   verifyAdminCycleAuthorization,
   type VerifiedCycleAuthorization,
 } from "../_shared/adminCycleAuthorization.ts";
-import { canManageDevice, getDeviceRole } from "../_shared/deviceAuthorization.ts";
+import { isActiveDevice } from "../_shared/deviceAuthorization.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -52,11 +53,12 @@ Deno.serve(async (request) => {
     if (!UUID_V4_RE.test(deviceId) || !deviceSecret) return respond({ error: "Device credentials required" }, 401);
 
     const { data: device, error: lookupError } = await supabase
-      .from("devices").select("id, device_key_hash").eq("id", deviceId).maybeSingle();
+      .from("devices").select("id, device_key_hash, is_active").eq("id", deviceId).maybeSingle();
     if (lookupError) throw lookupError;
     if (!device || !constantTimeEqual(await hashSecret(deviceSecret), String(device.device_key_hash || "").toLowerCase())) {
       return respond({ error: "Invalid device credentials" }, 401);
     }
+    if (!isActiveDevice(device)) return respond({ error: "Device is inactive" }, 403);
 
     const text = await request.text();
     if (new TextEncoder().encode(text).byteLength > MAX_REQUEST_BYTES) {
@@ -90,13 +92,22 @@ Deno.serve(async (request) => {
       return respond({ error: "Admin certificate or cycle signature is invalid" }, 401);
     }
 
-    const role = await getDeviceRole(() => supabase
-      .from("aquasense_device_access")
-      .select("role")
+    const { data: owner, error: ownerError } = await supabase
+      .from("aquasense_device_owners")
+      .select("user_id")
       .eq("device_id", deviceId.toLowerCase())
       .eq("user_id", verified.userId)
-      .maybeSingle());
-    if (!canManageDevice(role)) return respond({ error: "Admin assignment is not active" }, 403);
+      .maybeSingle();
+    if (ownerError) throw ownerError;
+    if (owner?.user_id?.toLowerCase() !== verified.userId.toLowerCase()) {
+      return respond({ error: "Owner assignment is not active" }, 403);
+    }
+
+    const { data: authData, error: authError } = await supabase.auth.admin.getUserById(verified.userId);
+    if (authError) throw authError;
+    if (!authData.user?.email_confirmed_at) {
+      return respond({ error: "The device Owner email is not verified" }, 403);
+    }
 
     const { data: signingKey, error: signingKeyError } = await supabase
       .from("aquasense_admin_signing_keys")
@@ -105,8 +116,8 @@ Deno.serve(async (request) => {
       .eq("user_id", verified.userId)
       .maybeSingle();
     if (signingKeyError) throw signingKeyError;
-    if (!canUseAdminCredential(role, signingKey, verified.publicKeyHex)) {
-      return respond({ error: "Admin signing key is not active" }, 403);
+    if (!canUseOwnerCredential(signingKey, verified.publicKeyHex)) {
+      return respond({ error: "Owner signing key is not active" }, 403);
     }
 
     const { error: pruneError } = await supabase
@@ -136,12 +147,7 @@ Deno.serve(async (request) => {
         .eq("challenge", verified.challenge)
         .maybeSingle();
       if (replayLookupError) throw replayLookupError;
-      if (!existingReplay ||
-          existingReplay.user_id !== replayRecord.user_id ||
-          existingReplay.operation_id !== replayRecord.operation_id ||
-          existingReplay.action !== replayRecord.action ||
-          existingReplay.cycle_id !== replayRecord.cycle_id ||
-          existingReplay.command_hash !== replayRecord.command_hash) {
+      if (!isSameCycleAuthorizationReplay(existingReplay, replayRecord)) {
         return respond({ error: "Admin challenge replay was rejected" }, 409);
       }
     }

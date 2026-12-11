@@ -1,5 +1,6 @@
-
 import { createClient } from "@supabase/supabase-js";
+import { parseNtuMeasurement } from "../_shared/ntuMeasurement.ts";
+import { resolveMqttDevice, UUID_V4_RE } from "./mqttValidation.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -8,10 +9,8 @@ const supabase = createClient(
 );
 
 const expectedHookSecret = Deno.env.get("EMQX_WEBHOOK_SECRET") || "";
-const allowedTopic = "aquasense/turbidity";
-
-const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 function equalSecret(a: string, b: string) {
   if (!a || a.length !== b.length) return false;
@@ -59,13 +58,17 @@ Deno.serve(async (request) => {
     const value = Number(
       body.raw_adc ?? body.turbidity_value ?? body.turbidity,
     );
+    const measurement = parseNtuMeasurement(
+      body.ntu,
+      body.sensor_voltage ?? body.voltage,
+    );
     const mqttUsername = envelope?.username;
     const bodyDeviceId = body.device_id;
     const readingId = body.reading_id;
     const timestamp = body.timestamp ?? body.recorded_at;
 
     if (
-      envelope?.topic !== allowedTopic ||
+      typeof envelope?.topic !== "string" ||
       typeof mqttUsername !== "string" ||
       !mqttUsername.length ||
       !UUID_V4_RE.test(bodyDeviceId || "") ||
@@ -76,22 +79,44 @@ Deno.serve(async (request) => {
       !["Good", "Warning", "Poor", "Uncalibrated"].includes(status) ||
       typeof timestamp !== "string" ||
       !ISO_TIMESTAMP_RE.test(timestamp) ||
-      !Number.isFinite(Date.parse(timestamp))
+      !Number.isFinite(Date.parse(timestamp)) ||
+      measurement === null
     ) {
       return respond({ error: "Invalid MQTT sensor event" }, 400);
     }
 
     const { data: binding, error: bindingError } = await supabase
       .from("aquasense_mqtt_device_bindings")
-      .select("device_id")
+      .select("device_id,mqtt_topic,enabled,revoked_at")
       .eq("mqtt_username", mqttUsername)
-      .eq("enabled", true)
       .maybeSingle();
     if (bindingError) throw bindingError;
-    if (!binding || binding.device_id.toLowerCase() !== bodyDeviceId.toLowerCase()) {
-      return respond({ error: "MQTT publisher is not bound to this device" }, 401);
+
+    let device = null;
+    if (binding?.device_id) {
+      const { data: deviceRow, error: deviceError } = await supabase
+        .from("devices")
+        .select("id,is_active")
+        .eq("id", binding.device_id)
+        .maybeSingle();
+      if (deviceError) throw deviceError;
+      device = deviceRow;
     }
-    const deviceId = binding.device_id;
+
+    const identity = resolveMqttDevice(
+      envelope.topic,
+      mqttUsername,
+      bodyDeviceId,
+      binding,
+      device,
+    );
+    if (!identity.deviceId) {
+      return respond(
+        { error: identity.error || "MQTT identity rejected" },
+        401,
+      );
+    }
+    const deviceId = identity.deviceId;
 
     // Preserve the existing production reading_id requirement.
     // Both identifiers use the same UUID for this sensor event.
@@ -104,6 +129,8 @@ Deno.serve(async (request) => {
           data_source: "physical_sensor",
           device_id: deviceId,
           turbidity_value: value,
+          sensor_voltage: measurement.sensorVoltage,
+          ntu_value: measurement.ntuValue,
           water_status: status,
           created_at: timestamp,
         },

@@ -1,5 +1,6 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { parseNtuMeasurement } from "../_shared/ntuMeasurement.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -64,7 +65,7 @@ Deno.serve(async (req) => {
     // 2. Find device
     const { data: device, error: deviceError } = await supabase
       .from("devices")
-      .select("id, device_key_hash")
+      .select("id, device_key_hash, is_active")
       .eq("id", deviceId)
       .maybeSingle();
 
@@ -79,6 +80,12 @@ Deno.serve(async (req) => {
       return jsonResponse({
         error: "Device not found",
       }, 401);
+    }
+
+    if (device.is_active !== true) {
+      return jsonResponse({
+        error: "Device is disabled",
+      }, 403);
     }
 
     // 3. Verify device secret
@@ -110,6 +117,10 @@ Deno.serve(async (req) => {
     const waterStatus = body.water_status;
     const readingId = body.reading_id;
     const recordedAt = body.recorded_at;
+    const measurement = parseNtuMeasurement(
+      body.ntu,
+      body.sensor_voltage ?? body.voltage,
+    );
 
     // 5. Validate sensor data
     if (
@@ -126,7 +137,8 @@ Deno.serve(async (req) => {
         typeof recordedAt !== "string" ||
         !ISO_TIMESTAMP_RE.test(recordedAt) ||
         !Number.isFinite(Date.parse(recordedAt))
-      ))
+      )) ||
+      measurement === null
     ) {
       return jsonResponse({
         error: "Invalid sensor data",
@@ -142,6 +154,8 @@ Deno.serve(async (req) => {
         data_source: "physical_sensor",
         device_id: deviceId,
         turbidity_value: turbidityValue,
+        sensor_voltage: measurement.sensorVoltage,
+        ntu_value: measurement.ntuValue,
         water_status: waterStatus,
         ...(recordedAt ? { created_at: recordedAt } : {}),
       }, { onConflict: "device_id,device_reading_id", ignoreDuplicates: true })

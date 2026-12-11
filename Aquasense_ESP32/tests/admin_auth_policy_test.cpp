@@ -3,6 +3,13 @@
 #include <assert.h>
 #include <string.h>
 
+// Keep assertions live: a build with -DNDEBUG would compile every assert()
+// below away, and this test would report success without checking anything.
+// The CI job builds with -UNDEBUG; fail hard instead of silently passing.
+#ifdef NDEBUG
+#error "admin_auth_policy_test requires assertions enabled (do not define NDEBUG)"
+#endif
+
 using aquasense_admin_auth::Policy;
 
 int main() {

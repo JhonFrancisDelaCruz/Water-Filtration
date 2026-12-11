@@ -1,22 +1,21 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { colors } from '../constants/theme';
+import { getColors, useTheme } from '../constants/theme';
 
 export default function Badge({ text, tone = 'green', style }) {
-  const palette = {
-    green: [colors.badgeGreenBg, colors.badgeGreenText],
-    blue: [colors.badgeBlueBg, colors.badgeBlueText],
-    yellow: ['#FEF3C7', '#A16207'],
-    red: [colors.dangerBg, colors.danger],
-  }[tone] || [colors.badgeBlueBg, colors.badgeBlueText];
+  const { dark } = useTheme();
+  const colors = getColors(dark);
+  const palette = tone === 'green'
+    ? [colors.softSurface, colors.textStrong]
+    : [colors.softSurface, colors.mutedText];
   return (
-    <View style={[styles.badge, { backgroundColor: palette[0] }, style]}>
+    <View style={[styles.badge, { backgroundColor: palette[0], borderColor: colors.border }, style]}>
       <Text style={[styles.text, { color: palette[1] }]}>{text}</Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  badge: { borderRadius: 20, paddingHorizontal: 8, paddingVertical: 2 },
+  badge: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 8, paddingVertical: 2 },
   text: { fontSize: 11, fontWeight: '500' },
 });

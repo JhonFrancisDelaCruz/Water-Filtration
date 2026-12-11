@@ -1,25 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import Icon from '../components/Icon';
+import Button from '../components/Button';
 import Header from '../components/Header';
 import Badge from '../components/Badge';
 import ConnectionBanner from '../components/ConnectionBanner';
-import SensorModePanel from '../components/SensorModePanel';
+import NoDeviceState from '../components/NoDeviceState';
 import TurbidityChart from '../components/TurbidityChart';
-import { colors, getColors, shadow, useTheme } from '../constants/theme';
+import { getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
-import { formatReading, isBackendConfigured } from '../services/supabase';
-import { useAuth } from '../services/auth';
-
-const statusTone = (status) => status === 'Good' ? 'green' : status === 'Warning' ? 'yellow' : status === 'Poor' ? 'red' : 'blue';
+import { isBackendConfigured } from '../services/supabase';
+import {
+  formatNtuValue,
+  normalizeNtuValue,
+} from '../services/ntuMeasurements';
+import {
+  isSensorReadingStale,
+  isValidSensorReading,
+  mergeSensorReadings,
+  selectLatestSensorReading,
+} from '../services/sensorReadings';
 
 function SummaryCard({ icon, label, value, badge, tone }) {
   const { dark } = useTheme();
   const palette = getColors(dark);
   return (
-    <View style={[styles.summaryCard, shadow, { backgroundColor: palette.card }]}>
-      <Icon name={icon} size={18} color={palette.accent} />
+    <View style={[styles.summaryCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+      <Icon name={icon} size={18} color={palette.neutralText} />
       <Text style={[styles.summaryLabel, { color: palette.text }]}>{label}</Text>
       <Text style={[styles.summaryValue, { color: palette.value }]}>{value}</Text>
       <Badge text={badge} tone={tone} style={styles.smallBadge} />
@@ -27,27 +35,27 @@ function SummaryCard({ icon, label, value, badge, tone }) {
   );
 }
 
-export default function HomeScreen() {
+export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
   const { dark } = useTheme();
-  const { isAdmin } = useAuth();
   const palette = getColors(dark);
   const {
     device,
-    activeReadings: readings,
-    activeLatest: latest,
+    activeReadings: storedReadings,
     activeActivity: activity,
     connectionMode,
+    offlineModeEnabled,
     bleSensorValid,
     bleSensorFault,
     loading,
     error,
+    activeDeviceId,
+    refresh,
   } = useAquasense();
-  const { latest: mqttLatest, readings: mqttReadings } = useMqtt();
+  const { readings: mqttReadings } = useMqtt();
   const [nowMs, setNowMs] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   const isBleMode = connectionMode === 'bluetooth_offline';
-  const reportedMode = mqttLatest?.mode === 'analog' || mqttLatest?.mode === 'digital'
-    ? mqttLatest.mode
-    : null;
+  const useCachedData = offlineModeEnabled || connectionMode !== 'wifi_online';
 
   useEffect(() => {
     const updateTime = () => setNowMs(Date.now());
@@ -59,32 +67,41 @@ export default function HomeScreen() {
     };
   }, []);
 
+  const readings = useMemo(() => {
+    if (!activeDeviceId) return [];
+    if (isBleMode || useCachedData) return storedReadings;
+    return mergeSensorReadings(storedReadings, mqttReadings);
+  }, [activeDeviceId, isBleMode, useCachedData, storedReadings, mqttReadings]);
+  const latest = activeDeviceId && nowMs > 0
+    ? selectLatestSensorReading(readings, nowMs)
+    : null;
+
   const chartData = useMemo(() => {
     if (!nowMs || !readings.length) return [];
-    const cutoff = nowMs - 5 * 60 * 1000;
-    return readings
+    const actualPoints = readings
       .filter((reading) => {
         const timestamp = Date.parse(reading.created_at);
-        const value = Number(reading.turbidity_value);
         return Number.isFinite(timestamp)
-          && timestamp >= cutoff
-          && timestamp <= nowMs + 60000
-          && Number.isFinite(value)
-          && value >= 0
-          && value <= 4095;
+          && isValidSensorReading(reading, nowMs)
+          && timestamp <= nowMs + 60000;
       })
+      .filter((reading) => normalizeNtuValue(reading.ntu_value) !== null)
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
       .map((reading) => ({
-        id: reading.id,
-        label: new Date(reading.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        id: reading.device_reading_id || reading.id,
+        device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: Number(reading.turbidity_value),
+        value: normalizeNtuValue(reading.ntu_value),
         water_status: reading.water_status,
       }));
+    return actualPoints;
   }, [readings, nowMs]);
-  const status = isBleMode && !bleSensorValid && bleSensorFault
-    ? bleSensorFault
-    : latest?.water_status || (latest ? 'No status' : 'Waiting for sensor data');
+  const ntuValue = normalizeNtuValue(latest?.ntu_value);
+  const status = ntuValue !== null
+    ? 'Firmware-reported NTU'
+    : isBleMode && !bleSensorValid && bleSensorFault
+      ? bleSensorFault
+      : latest ? 'NTU unavailable · calibration required or reading invalid' : 'Waiting for sensor data';
 
   const deviceBadgeText = isBleMode
     ? (bleSensorValid || !bleSensorFault ? 'BLE Connected' : bleSensorFault)
@@ -93,25 +110,58 @@ export default function HomeScreen() {
       : latest
         ? 'Device Offline'
         : 'Waiting for data';
+  const graphReadingAge = latest && isSensorReadingStale(latest, nowMs)
+    ? `Stale ${isBleMode ? 'Bluetooth' : useCachedData ? 'cached' : 'live'}`
+    : isBleMode ? 'Bluetooth' : useCachedData ? 'Cached' : 'Live';
+  const retryReading = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await refresh();
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  if (!activeDeviceId) {
+    return (
+      <ScrollView
+        style={[styles.screen, { backgroundColor: palette.background }]}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+      >
+        <Header subtitle="Water Filtration Monitoring" />
+        <NoDeviceState onRegisterDevice={onRegisterDevice} />
+      </ScrollView>
+    );
+  }
 
   return (
     <ScrollView style={[styles.screen, { backgroundColor: palette.background }]} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-      <Header subtitle="Water Filtration Monitoring" accessMode={isAdmin ? 'Admin' : 'Viewer'} />
+      <Header subtitle="Water Filtration Monitoring" />
       <ConnectionBanner />
-      {reportedMode ? (
-        <SensorModePanel mode={reportedMode} latest={mqttLatest} readings={mqttReadings} />
-      ) : (
-        <>
-      <View style={[styles.mainCard, shadow, { backgroundColor: palette.mintCard }]}>
+      <View style={[styles.mainCard, !dark && shadow, { backgroundColor: palette.mintCard, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
         <Icon name="droplets" size={30} color={palette.accent} strokeWidth={1.8} />
         <Text style={[styles.mainLabel, { color: palette.text }]}>
-          {isBleMode ? 'Live BLE turbidity reading (raw ADC)' : 'Latest turbidity reading (raw ADC)'}
+          {latest ? 'Current turbidity' : 'Waiting for sensor data'}
         </Text>
-        <Text style={[styles.mainValue, { color: palette.value }]}>{latest ? formatReading(latest.turbidity_value) : '--'}</Text>
-        <Badge text={status} tone={statusTone(status)} style={styles.mainBadge} />
+        <Text style={[styles.mainValue, { color: ntuValue === null ? palette.mutedText : palette.value }]}>
+          {formatNtuValue(ntuValue)}
+        </Text>
+        <Badge text={status} tone={ntuValue === null ? 'yellow' : 'info'} style={styles.mainBadge} />
+        {ntuValue === null && onOpenCalibration ? (
+          <Button
+            title="Calibration guide"
+            icon="sliders"
+            variant="ghost"
+            height={40}
+            style={styles.actionButton}
+            onPress={onOpenCalibration}
+          />
+        ) : null}
         <Text style={[styles.timestamp, { color: palette.mutedText }]}>
           {latest
-            ? `Last sensor reading: ${new Date(latest.created_at).toLocaleString()}`
+            ? `Last updated · ${isBleMode ? 'Bluetooth' : useCachedData ? 'Cached' : 'Live'}: ${new Date(latest.created_at).toLocaleString()}`
             : isBleMode
               ? 'Waiting for BLE sensor notification...'
               : loading
@@ -127,20 +177,42 @@ export default function HomeScreen() {
           label="Device"
           value={device?.device_name || 'Aquasense'}
           badge={deviceBadgeText}
-          tone={isBleMode ? (bleSensorFault ? 'yellow' : 'blue') : activity.isOnline ? 'green' : latest ? 'red' : 'blue'}
+          tone={isBleMode ? (bleSensorFault ? 'yellow' : 'green') : activity.isOnline ? 'green' : latest ? 'red' : 'info'}
         />
-        <SummaryCard icon="clock" label="Last Reading" value={latest ? new Date(latest.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : loading ? 'Loading' : '--'} badge={latest ? new Date(latest.created_at).toLocaleDateString() : 'No reading'} tone={latest ? 'blue' : 'red'} />
+        <SummaryCard icon="clock" label="Last Reading" value={latest ? new Date(latest.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : loading ? 'Loading' : '--'} badge={latest ? new Date(latest.created_at).toLocaleDateString() : 'No reading'} tone={latest ? 'info' : 'red'} />
       </View>
-      <View style={[styles.chartCard, shadow, { backgroundColor: palette.card }]}>
-        <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Recent Turbidity Readings</Text>
+      <View style={[styles.chartCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: dark ? StyleSheet.hairlineWidth : 0 }]}>
+        <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Recent Turbidity (NTU)</Text>
         <Text style={[styles.chartSub, { color: palette.mutedText }]}>
           {isBleMode
-            ? `${chartData.length} Bluetooth BLE readings in the last five minutes`
-            : error || (!isBackendConfigured ? 'Set the Supabase device ID to identify the sensor' : `${chartData.length} Supabase readings in the last five minutes`)}
+            ? `${graphReadingAge} sensor readings · ${chartData.length} points`
+            : error || (!isBackendConfigured
+              ? 'Configure Supabase to connect to sensor data'
+              : !activeDeviceId
+                ? 'Select an authorized device to view sensor data'
+              : `${graphReadingAge} sensor readings · ${chartData.length} points`)}
         </Text>
+        {error && !isBleMode ? (
+          <Button
+            title="Retry sensor data"
+            icon="refresh"
+            variant="ghost"
+            height={40}
+            style={styles.actionButton}
+            loading={retrying}
+            disabled={retrying || loading}
+            onPress={() => { void retryReading(); }}
+          />
+        ) : null}
         <View style={{ marginTop: 10 }}>
           {chartData.length ? (
-            <TurbidityChart data={chartData} />
+            <TurbidityChart
+              key={activeDeviceId}
+              data={chartData}
+              unit="NTU"
+              maxValue={3000}
+              maxGapMs={30000}
+            />
           ) : (
             <Text style={[styles.chartSub, { color: palette.mutedText }]}>
               {isBleMode
@@ -151,31 +223,33 @@ export default function HomeScreen() {
                     ? 'Could not load recent readings.'
                     : !isBackendConfigured
                       ? 'Configure Supabase to view live readings.'
-                      : 'No sensor readings in the last five minutes.'}
+                      : 'No firmware-reported NTU readings are available. Older readings without NTU are not converted.'}
             </Text>
           )}
         </View>
       </View>
-        </>
-      )}
+      <Text style={[styles.chartSub, { color: palette.mutedText, textAlign: 'center', marginHorizontal: 18, marginTop: 10 }]}>
+        NTU values are calculated by the ESP32 firmware; older readings without NTU remain unavailable.
+      </Text>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
+  screen: { flex: 1 },
   content: { paddingBottom: 96 },
-  mainCard: { marginHorizontal: 12, borderRadius: 20, paddingHorizontal: 22, paddingTop: 14, paddingBottom: 18 },
+  mainCard: { marginHorizontal: 12, borderRadius: 18, paddingHorizontal: 22, paddingTop: 14, paddingBottom: 18 },
   mainLabel: { marginTop: 14, fontSize: 13 },
   mainValue: { fontSize: 38, fontWeight: '700', marginTop: 4 },
   mainBadge: { alignSelf: 'flex-start', marginTop: 8, paddingHorizontal: 12, paddingVertical: 3 },
+  actionButton: { alignSelf: 'flex-start', marginTop: 10, paddingHorizontal: 12 },
   timestamp: { fontSize: 11, marginTop: 8, lineHeight: 16 },
   row: { flexDirection: 'row', gap: 12, marginHorizontal: 12, marginTop: 12 },
-  summaryCard: { flex: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12 },
+  summaryCard: { flex: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12 },
   summaryLabel: { marginTop: 8, fontSize: 10 },
   summaryValue: { fontSize: 15, fontWeight: '700', marginTop: 1 },
   smallBadge: { alignSelf: 'flex-start', marginTop: 4 },
-  chartCard: { marginHorizontal: 12, marginTop: 12, borderRadius: 16, padding: 14 },
+  chartCard: { marginHorizontal: 12, marginTop: 12, borderRadius: 14, padding: 14 },
   chartTitle: { fontSize: 12, fontWeight: '600' },
   chartSub: { fontSize: 10, marginTop: 2, lineHeight: 15 },
 });

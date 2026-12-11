@@ -8,6 +8,38 @@ create table if not exists public.aquasense_device_owners (
   created_at timestamptz not null default now()
 );
 
+do $$
+declare
+  v_device_id uuid := '4427891b-7a76-4512-b797-d158d8c4e619'::uuid;
+  v_owner_id uuid := 'e7d5ecb9-fa87-437d-9606-6e01070dc44b'::uuid;
+  v_assigned_owner uuid;
+begin
+  if not exists (
+    select 1 from public.devices where id = v_device_id
+  ) then
+    raise exception 'Initial Owner assignment device was not found';
+  end if;
+
+  if not exists (
+    select 1 from auth.users where id = v_owner_id
+  ) then
+    raise exception 'Initial Owner Auth user was not found';
+  end if;
+
+  insert into public.aquasense_device_owners (device_id, user_id)
+  values (v_device_id, v_owner_id)
+  on conflict (device_id) do nothing;
+
+  select user_id into v_assigned_owner
+  from public.aquasense_device_owners
+  where device_id = v_device_id;
+
+  if v_assigned_owner is distinct from v_owner_id then
+    raise exception 'Device already has a different Owner assignment';
+  end if;
+end;
+$$;
+
 alter table public.aquasense_device_owners enable row level security;
 revoke all on public.aquasense_device_owners from public, anon, authenticated;
 grant select, insert, update, delete on public.aquasense_device_owners to service_role;

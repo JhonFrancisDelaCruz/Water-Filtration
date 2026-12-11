@@ -1,25 +1,32 @@
 import React from 'react';
 import { View, Text, StatusBar, Platform, StyleSheet } from 'react-native';
-import Icon from './Icon';
-import { colors } from '../constants/theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getColors, useTheme } from '../constants/theme';
 
 export const TOP = Platform.OS === 'android' ? StatusBar.currentHeight || 24 : 54;
 
-// Blue rounded header. Place it as the first child of a ScrollView;
-// the blue background is absolutely positioned so it extends behind the first card.
-export default function Header({ subtitle, accessMode = 'Viewer' }) {
+export function useSafeTopInset() {
+  const insets = useSafeAreaInsets();
+  return Math.max(TOP, insets.top);
+}
+
+// Rounded brand header. Place it first in a ScrollView so its background extends behind the first card.
+export default function Header({ subtitle }) {
+  const topInset = useSafeTopInset();
+  const { dark } = useTheme();
+  const palette = getColors(dark);
+
   return (
     <>
-      <View style={styles.bg} />
-      <View style={[styles.text, { paddingTop: TOP }]}>
-        <View style={styles.topRight}>
-          <Icon name="bell" size={20} color="#fff" strokeWidth={2.2} />
-          <View style={styles.modeBadge}>
-            <Text style={styles.modeText}>{accessMode}</Text>
-          </View>
-        </View>
-        <Text style={styles.title}>AQUASENSE</Text>
-        <Text style={styles.subtitle}>{subtitle}</Text>
+      <View style={[styles.bg, {
+        height: Math.max(205, topInset + 145),
+        backgroundColor: palette.brandSurface,
+        borderBottomLeftRadius: dark ? 24 : 44,
+        borderBottomRightRadius: dark ? 24 : 44,
+      }]} />
+      <View style={[styles.text, { paddingTop: topInset + 4, height: Math.max(143, topInset + 100) }]}>
+        <Text style={[styles.title, { color: palette.brandText }]}>AQUASENSE</Text>
+        <Text style={[styles.subtitle, { color: palette.brandSubtext }]}>{subtitle}</Text>
       </View>
     </>
   );
@@ -32,14 +39,10 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     height: 205,
-    backgroundColor: colors.primary,
     borderBottomLeftRadius: 44,
     borderBottomRightRadius: 44,
   },
   text: { paddingHorizontal: 12, height: 143 },
-  topRight: { position: 'absolute', right: 16, top: TOP - 4, alignItems: 'flex-end', gap: 7 },
-  modeBadge: { backgroundColor: 'rgba(255,255,255,0.2)', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
-  modeText: { color: '#fff', fontSize: 10, fontWeight: '700' },
-  title: { marginTop: 36, color: '#fff', fontSize: 30, fontWeight: '700' },
-  subtitle: { color: '#fff', fontSize: 14, marginTop: 2 },
+  title: { marginTop: 36, fontSize: 30, fontWeight: '700', letterSpacing: 0.3 },
+  subtitle: { fontSize: 14, marginTop: 2 },
 });

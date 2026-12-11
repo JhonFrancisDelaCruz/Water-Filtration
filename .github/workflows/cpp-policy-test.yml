@@ -1,0 +1,43 @@
+name: C++ policy test
+
+# Host-side (native) test for the admin authorization policy in Aquasense_ESP32.
+# This job compiles and runs C++ only: no firmware build, no flashing, no deploy.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpp-policy-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  policy-test:
+    name: Compile and run admin auth policy test (g++, C++17)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify compiler
+        run: g++ --version
+
+      - name: Compile policy test
+        working-directory: Aquasense_ESP32
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          # -UNDEBUG: the test must never be compiled with assertions removed.
+          g++ -std=c++17 -Wall -Wextra -Werror -UNDEBUG \
+            -o build/admin_auth_policy_test \
+            tests/admin_auth_policy_test.cpp
+
+      - name: Run policy test
+        working-directory: Aquasense_ESP32
+        run: ./build/admin_auth_policy_test

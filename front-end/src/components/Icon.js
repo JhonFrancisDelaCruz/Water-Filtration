@@ -1,5 +1,6 @@
 import React from 'react';
 import Svg, { Path, Circle, Rect, Polyline } from 'react-native-svg';
+import { getColors, useTheme } from '../constants/theme';
 
 // Lucide-style outline icons drawn with react-native-svg (no emojis, no icon font needed).
 const paths = {
@@ -179,14 +180,16 @@ const paths = {
   ),
 };
 
-export default function Icon({ name, size = 24, color = '#000', strokeWidth = 2 }) {
+export default function Icon({ name, size = 24, color, strokeWidth = 2 }) {
+  const { dark } = useTheme();
+  const iconColor = color ?? getColors(dark).textStrong;
   return (
     <Svg
       width={size}
       height={size}
       viewBox="0 0 24 24"
       fill="none"
-      stroke={color}
+      stroke={iconColor}
       strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"

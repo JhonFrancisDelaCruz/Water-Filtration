@@ -1,44 +1,90 @@
-import { createContext, useContext } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useColorScheme } from 'react-native';
 
 export const lightColors = {
-  primary: '#006cb4',
-  accent: '#0A8CC4',
-  value: '#0B87C9',
-  background: '#eeefef',
-  surface: '#EEF4FA',
+  primary: '#18181B',
+  brandSurface: '#FFFFFF',
+  brandText: '#F7F7F5',
+  accentText: '#F7F7F5',
+  brandSubtext: '#71717A',
+  accent: '#18181B',
+  value: '#18181B',
+  background: '#F7F7F5',
+  surface: '#F7F7F5',
   card: '#FFFFFF',
-  mintCard: '#E3F7F0',
-  text: '#3F3F46',
-  textStrong: '#0F172A',
-  muted: '#8A8F98',
-  mutedText: '#5B6470',
-  inactive: '#6B7280',
-  navBg: '#EAF6FC',
-  grid: '#4B4B4B',
-  border: '#D6E2EC',
-  divider: '#E6EDF4',
-  link: '#0873A6',
-  buttonBg: '#0A7DB8',
-  softBlue: '#E3F4FD',
-  success: '#17703F',
-  successBg: '#D3F0DF',
-  danger: '#B42318',
-  dangerBg: '#FDECEC',
-  badgeGreenBg: '#BFEBD0',
-  badgeGreenText: '#2E9E5B',
-  badgeBlueBg: '#BFE3F7',
-  badgeBlueText: '#2A8AC4',
+  mintCard: '#FFFFFF',
+  text: '#71717A',
+  textStrong: '#18181B',
+  muted: '#71717A',
+  mutedText: '#71717A',
+  inactive: '#71717A',
+  navBg: '#F7F7F5',
+  grid: '#EFEFED',
+  border: '#E5E5E2',
+  buttonBorder: '#D4D4D0',
+  divider: '#EFEFED',
+  link: '#18181B',
+  buttonBg: '#18181B',
+  softSurface: '#F7F7F5',
+  success: '#18181B',
+  successBg: '#F7F7F5',
+  danger: '#71717A',
+  dangerBg: '#F7F7F5',
+  warning: '#71717A',
+  warningBg: '#F7F7F5',
+  neutralBg: '#F7F7F5',
+  neutralText: '#71717A',
+  neutralIndicator: '#18181B',
+  trackBg: '#E4E4E7',
+  switchTrack: '#E4E4E7',
+  badgeGreenBg: '#F7F7F5',
+  badgeGreenText: '#18181B',
+  badgeInfoBg: '#F7F7F5',
+  badgeInfoText: '#71717A',
 };
 
 export const darkColors = {
   ...lightColors,
-  primary: '#5BB8F2', accent: '#55B9E8', value: '#79C8F5',
-  background: '#101820', surface: '#17232D', card: '#202E39', mintCard: '#18372F',
-  text: '#D3DEE7', textStrong: '#F2F7FB', muted: '#A3B0BB', mutedText: '#B5C1CB', inactive: '#9AA9B5',
-  navBg: '#172630', grid: '#9AA9B5', border: '#344654', divider: '#354652', link: '#75C9F2',
-  buttonBg: '#087DB6', softBlue: '#173747', success: '#8FE2AE', successBg: '#1D4030',
-  danger: '#FF8A80', dangerBg: '#482B2D', badgeGreenBg: '#214C38', badgeGreenText: '#8FE2AE',
-  badgeBlueBg: '#203E51', badgeBlueText: '#82D0F7',
+  primary: '#F4F4F0',
+  brandSurface: '#181818',
+  brandText: '#111111',
+  accentText: '#111111',
+  brandSubtext: '#8E8E89',
+  accent: '#F4F4F0',
+  value: '#F4F4F0',
+  background: '#111111',
+  surface: '#111111',
+  card: '#181818',
+  mintCard: '#181818',
+  text: '#8E8E89',
+  textStrong: '#F4F4F0',
+  muted: '#8E8E89',
+  mutedText: '#8E8E89',
+  inactive: '#8E8E89',
+  navBg: '#20201F',
+  grid: '#262625',
+  border: '#2B2B2A',
+  buttonBorder: '#383836',
+  divider: '#262625',
+  link: '#F4F4F0',
+  buttonBg: '#F4F4F0',
+  softSurface: '#20201F',
+  success: '#F4F4F0',
+  successBg: '#20201F',
+  danger: '#8E8E89',
+  dangerBg: '#20201F',
+  warning: '#8E8E89',
+  warningBg: '#20201F',
+  neutralBg: '#20201F',
+  neutralText: '#8E8E89',
+  neutralIndicator: '#F4F4F0',
+  trackBg: '#2E2E2D',
+  switchTrack: '#2E2E2D',
+  badgeGreenBg: '#20201F',
+  badgeGreenText: '#F4F4F0',
+  badgeInfoBg: '#20201F',
+  badgeInfoText: '#8E8E89',
 };
 
 export const colors = lightColors;
@@ -47,17 +93,69 @@ export function getColors(dark) {
   return dark ? darkColors : lightColors;
 }
 
-/** @type {import('react').Context<{ dark: boolean, setDark: (value: boolean) => void }>} */
+/** @type {import('react').Context<{
+ * dark: boolean,
+ * themeMode: 'light'|'dark'|'system',
+ * themeError: string,
+ * setThemeMode: (mode: 'light'|'dark'|'system') => void
+ * }>} */
 export const ThemeContext = createContext({
   dark: false,
-  setDark: (value) => { void value; },
+  themeMode: 'system',
+  themeError: '',
+  setThemeMode: (mode) => { void mode; },
 });
 export const useTheme = () => useContext(ThemeContext);
 
+const THEME_STORAGE_KEY = 'aquasense.theme';
+const THEME_MODES = ['light', 'dark', 'system'];
+
+export function ThemeProvider({ children }) {
+  const systemScheme = useColorScheme();
+  const [themeMode, setThemeModeState] = useState('system');
+  const [themeError, setThemeError] = useState('');
+  const userChoiceMade = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void AsyncStorage.getItem(THEME_STORAGE_KEY)
+      .then((saved) => {
+        if (active && !userChoiceMade.current && THEME_MODES.includes(saved)) {
+          setThemeModeState(saved);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setThemeError('Saved appearance could not be loaded. Following the system setting.');
+        }
+      });
+    return () => { active = false; };
+  }, []);
+
+  const setThemeMode = useCallback((mode) => {
+    if (!THEME_MODES.includes(mode)) {
+      throw new Error('Choose Light, Dark, or System Default appearance.');
+    }
+    userChoiceMade.current = true;
+    setThemeModeState(mode);
+    setThemeError('');
+    void AsyncStorage.setItem(THEME_STORAGE_KEY, mode).catch(() => {
+      setThemeError('Appearance could not be saved and may reset after restart.');
+    });
+  }, []);
+
+  const dark = themeMode === 'dark' || (themeMode === 'system' && systemScheme === 'dark');
+  const value = useMemo(
+    () => ({ dark, themeMode, themeError, setThemeMode }),
+    [dark, themeMode, themeError, setThemeMode],
+  );
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+}
+
 export const shadow = {
   shadowColor: '#000',
-  shadowOffset: { width: 0, height: 4 },
-  shadowOpacity: 0.12,
-  shadowRadius: 10,
-  elevation: 5,
+  shadowOffset: { width: 0, height: 0 },
+  shadowOpacity: 0,
+  shadowRadius: 0,
+  elevation: 0,
 };

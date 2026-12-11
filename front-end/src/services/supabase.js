@@ -1,16 +1,15 @@
 
 import 'react-native-url-polyfill/auto';
-import { createClient, processLock } from '@supabase/supabase-js';
+import { createClient } from '@supabase/supabase-js';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { filterDeviceRecords, requireDeviceId } from './deviceScope';
 
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
-const deviceId = process.env.EXPO_PUBLIC_AQUASENSE_DEVICE_ID;
 
 export const isSupabaseConfigured = Boolean(url && anonKey);
-export const isBackendConfigured = Boolean(url && anonKey && deviceId);
-export const aquasenseDeviceId = deviceId || '';
+export const isBackendConfigured = isSupabaseConfigured;
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 const webSessionStorage = {
@@ -38,48 +37,61 @@ export const supabase = isSupabaseConfigured
         persistSession: true,
         detectSessionInUrl: false,
         flowType: 'pkce',
-        lock: processLock,
       },
     })
   : null;
 
-export async function getDeviceSnapshot() {
-  if (!supabase) throw new Error('Set the Expo public Supabase URL, anon key, and device ID.');
 
-  const [deviceResult, readingResult] = await Promise.all([
-    supabase.from('devices')
-      .select('id, device_name, is_online, last_seen, created_at')
-      .eq('id', deviceId)
-      .maybeSingle(),
+export async function getDeviceSnapshot(deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured.');
+
+  const [deviceResponse, readingResult] = await Promise.all([
+    supabase.functions.invoke('list-assigned-devices', {
+      body: { query: scopedDeviceId },
+    }),
     supabase.from('sensor_readings')
-      .select('id, device_id, turbidity_value, water_status, created_at, data_source')
-      .eq('device_id', deviceId)
+      .select('id, device_reading_id, device_id, turbidity_value, sensor_voltage, ntu_value, water_status, created_at, data_source')
+      .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
       .limit(100),
   ]);
 
+  if (deviceResponse.error) throw deviceResponse.error;
   if (readingResult.error) throw readingResult.error;
 
-  const device = deviceResult.error ? null : deviceResult.data;
-  if (device?.last_seen) {
+  const device = (deviceResponse.data?.devices || []).find(
+    item => String(item.id).toLowerCase() === scopedDeviceId
+  );
+
+  if (!device) {
+    throw new Error('The selected device is unavailable or no longer authorized.');
+  }
+
+  if (device.last_seen) {
     device.is_online = Date.now() - Date.parse(device.last_seen) < 180000;
   }
 
-  return { device, readings: readingResult.data || [] };
+  return {
+    device,
+    readings: filterDeviceRecords(readingResult.data || [], scopedDeviceId),
+  };
 }
 
-export async function getReadings({ from, to, maxRows = 5000 } = {}) {
-  if (!supabase) throw new Error('Set the Expo public Supabase URL, anon key, and device ID.');
+
+export async function getReadings({ deviceId, from, to, maxRows = 5000 } = {}) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured.');
 
   const pageSize = 1000;
   const readings = [];
 
   for (let offset = 0; ; offset += pageSize) {
     let query = supabase.from('sensor_readings')
-      .select('id, device_id, turbidity_value, water_status, created_at, data_source')
-      .eq('device_id', deviceId)
+      .select('id, device_id, turbidity_value, sensor_voltage, ntu_value, water_status, created_at, data_source')
+      .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
@@ -96,15 +108,16 @@ export async function getReadings({ from, to, maxRows = 5000 } = {}) {
   }
 }
 
-export async function getReadingsPage({ from, to, page = 0, pageSize = 20 } = {}) {
-  if (!supabase) throw new Error('Set the Expo public Supabase URL, anon key, and device ID.');
+export async function getReadingsPage({ deviceId, from, to, page = 0, pageSize = 20 } = {}) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured.');
   if (!Number.isInteger(page) || page < 0) throw new Error('Reading page must be a non-negative integer.');
   if (!Number.isInteger(pageSize) || pageSize < 1) throw new Error('Reading page size must be a positive integer.');
 
   const start = page * pageSize;
   let query = supabase.from('sensor_readings')
-    .select('id, device_id, turbidity_value, water_status, created_at, data_source', { count: 'exact' })
-    .eq('device_id', deviceId)
+    .select('id, device_id, turbidity_value, sensor_voltage, ntu_value, water_status, created_at, data_source', { count: 'exact' })
+    .eq('device_id', scopedDeviceId)
     .eq('data_source', 'physical_sensor')
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
@@ -119,20 +132,49 @@ export async function getReadingsPage({ from, to, page = 0, pageSize = 20 } = {}
   return { readings: data || [], totalCount: count || 0 };
 }
 
-export async function getRepresentativeReadings({ from, to, maxPoints = 30 } = {}) {
-  if (!supabase) throw new Error('Set the Expo public Supabase URL, anon key, and device ID.');
+export async function clearDeviceReadingHistory(deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured.');
+
+  const { data, error } = await supabase.functions.invoke('clear-device-history', {
+    body: { deviceId: scopedDeviceId },
+  });
+  if (error) {
+    let serverMessage = '';
+    if (error.context && typeof error.context.clone === 'function') {
+      try {
+        const responseBody = await error.context.clone().json();
+        serverMessage = responseBody?.error || '';
+      } catch {
+        serverMessage = '';
+      }
+    }
+    throw new Error(serverMessage || error.message || 'Could not clear sensor history.');
+  }
+  if (!data || data.success !== true
+      || !Number.isSafeInteger(data.deletedCount)
+      || data.deletedCount < 0) {
+    throw new Error('The server did not confirm clearing sensor history.');
+  }
+  return { deletedCount: data.deletedCount };
+}
+
+export async function getRepresentativeReadings({ deviceId, from, to, maxPoints = 30 } = {}) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured.');
   if (!Number.isInteger(maxPoints) || maxPoints < 3) throw new Error('Graph point limit must be at least three.');
 
-  const columns = 'id, turbidity_value, water_status, created_at';
+  const columns = 'id, device_reading_id, ntu_value, water_status, created_at';
   const buildQuery = (ascending, includeCount = false) => {
     let query = includeCount
       ? supabase.from('sensor_readings').select(columns, { count: 'exact' })
       : supabase.from('sensor_readings').select(columns);
     query = query
-      .eq('device_id', deviceId)
+      .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
-      .gte('turbidity_value', 0)
-      .lte('turbidity_value', 4095)
+      .not('ntu_value', 'is', null)
+      .gte('ntu_value', 0)
+      .lte('ntu_value', 3000)
       .order('created_at', { ascending })
       .order('id', { ascending });
     if (from) query = query.gte('created_at', from);
@@ -163,8 +205,8 @@ export async function getRepresentativeReadings({ from, to, maxPoints = 30 } = {
 
   const consider = (reading, index) => {
     const time = Date.parse(reading.created_at);
-    const value = Number(reading.turbidity_value);
-    if (!Number.isFinite(time) || !Number.isFinite(value) || value < 0 || value > 4095) return;
+    const value = Number(reading.ntu_value);
+    if (!Number.isFinite(time) || !Number.isFinite(value) || value < 0 || value > 3000) return;
     if (String(reading.id) === String(first.id) || String(reading.id) === String(latest.id)) return;
 
     const bucketIndex = endTime > startTime
@@ -173,14 +215,14 @@ export async function getRepresentativeReadings({ from, to, maxPoints = 30 } = {
     const bucket = buckets[bucketIndex];
 
     if (!bucket.minimum
-      || value < Number(bucket.minimum.turbidity_value)
-      || (value === Number(bucket.minimum.turbidity_value) && time < Date.parse(bucket.minimum.created_at))) {
+      || value < Number(bucket.minimum.ntu_value)
+      || (value === Number(bucket.minimum.ntu_value) && time < Date.parse(bucket.minimum.created_at))) {
       bucket.minimum = reading;
     }
 
     if (!bucket.maximum
-      || value > Number(bucket.maximum.turbidity_value)
-      || (value === Number(bucket.maximum.turbidity_value) && time > Date.parse(bucket.maximum.created_at))) {
+      || value > Number(bucket.maximum.ntu_value)
+      || (value === Number(bucket.maximum.ntu_value) && time > Date.parse(bucket.maximum.created_at))) {
       bucket.maximum = reading;
     }
   };
@@ -204,8 +246,9 @@ export async function getRepresentativeReadings({ from, to, maxPoints = 30 } = {
     .slice(0, maxPoints);
 }
 
-export async function getReadingAverages({ from, to, interval = 'day' } = {}) {
-  if (!supabase) throw new Error('Set the Expo public Supabase URL, anon key, and device ID.');
+export async function getReadingAverages({ deviceId, from, to, interval = 'day' } = {}) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured.');
   if (interval !== 'hour' && interval !== 'day') throw new Error('Reading average interval must be hour or day.');
 
   const pageSize = 1000;
@@ -213,8 +256,8 @@ export async function getReadingAverages({ from, to, interval = 'day' } = {}) {
 
   for (let offset = 0; ; offset += pageSize) {
     let query = supabase.from('sensor_readings')
-      .select('turbidity_value, water_status, created_at')
-      .eq('device_id', deviceId)
+      .select('ntu_value, water_status, created_at')
+      .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })
@@ -228,8 +271,9 @@ export async function getReadingAverages({ from, to, interval = 'day' } = {}) {
 
     for (const reading of data || []) {
       const timestamp = Date.parse(reading.created_at);
-      const value = Number(reading.turbidity_value);
-      if (!Number.isFinite(timestamp) || !Number.isFinite(value) || value < 0 || value > 4095) continue;
+      const value = Number(reading.ntu_value);
+      if (reading.ntu_value === null || reading.ntu_value === undefined
+          || !Number.isFinite(timestamp) || !Number.isFinite(value) || value < 0 || value > 3000) continue;
 
       const manilaDate = new Date(timestamp + MANILA_OFFSET_MS);
       if (interval === 'hour') manilaDate.setUTCMinutes(0, 0, 0);
@@ -259,23 +303,37 @@ export async function getReadingAverages({ from, to, interval = 'day' } = {}) {
     }));
 }
 
-export async function getAlerts() {
-  if (!supabase) throw new Error('Set the Expo public Supabase URL, anon key, and device ID.');
+export async function getAlerts(deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured.');
 
   const { data, error } = await supabase.from('alerts')
     .select('id, device_id, device_reading_id, message, severity, is_read, created_at, event_type, event_key, data_source')
-    .eq('device_id', deviceId)
+    .eq('device_id', scopedDeviceId)
     .in('data_source', ['physical_sensor', 'app_event'])
     .order('created_at', { ascending: false })
     .limit(100);
 
   if (error) throw error;
-  return data || [];
+  return filterDeviceRecords(data || [], scopedDeviceId);
 }
 
-export async function createAlertEvent({ eventType, eventKey, message, severity, createdAt }) {
+export async function getUnreadAlertCount(deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured.');
+  const { count, error } = await supabase.from('alerts')
+    .select('id', { count: 'exact', head: true })
+    .eq('device_id', scopedDeviceId)
+    .eq('is_read', false);
+  if (error) throw error;
+  return count || 0;
+}
+
+export async function createAlertEvent({ deviceId, eventType, eventKey, message, severity, createdAt }) {
   const result = await syncOfflineBatch({
+    deviceId,
     alerts: [{
+      device_id: requireDeviceId(deviceId),
       event_type: eventType,
       event_key: eventKey,
       message,
@@ -286,10 +344,11 @@ export async function createAlertEvent({ eventType, eventKey, message, severity,
   if (!result.alerts[0]?.synced) throw new Error('The server did not confirm the alert event.');
 }
 
-async function invokeOwnerOperation(body) {
-  if (!supabase || !aquasenseDeviceId) throw new Error('Supabase is not configured for owner operations.');
+async function invokeOwnerOperation(deviceId, body) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured for owner operations.');
   const { data, error } = await supabase.functions.invoke('sync-offline-data', {
-    body: { device_id: aquasenseDeviceId, ...body },
+    body: { ...body, device_id: scopedDeviceId },
   });
   if (error) {
     let serverMessage = '';
@@ -307,16 +366,21 @@ async function invokeOwnerOperation(body) {
   return data;
 }
 
-export async function manageCloudAlert(action, alertId = null) {
-  await invokeOwnerOperation({
+export async function manageCloudAlert(deviceId, action, alertId = null) {
+  await invokeOwnerOperation(deviceId, {
     operation: 'manage_alert',
     action,
     alert_id: alertId,
   });
 }
 
-export async function syncOfflineBatch({ readings = [], cycles = [], alerts = [] } = {}) {
-  const data = await invokeOwnerOperation({
+export async function syncOfflineBatch({ deviceId, readings = [], cycles = [], alerts = [] } = {}) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  const allRecords = [...readings, ...cycles, ...alerts];
+  if (allRecords.some((record) => String(record?.device_id || '').toLowerCase() !== scopedDeviceId)) {
+    throw new Error('The offline queue contains a record for another device.');
+  }
+  const data = await invokeOwnerOperation(scopedDeviceId, {
     operation: 'sync',
     readings,
     cycles,
@@ -357,17 +421,17 @@ export function getDeviceActivity(device, latestReading, nowMs = Date.now()) {
   };
 }
 
+
 export async function checkInternetReachable(timeoutMs = 4000) {
   if (!url || !anonKey) return false;
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
-    const response = await fetch(`${url}/rest/v1/devices?select=id&limit=1`, {
+    const response = await fetch(`${url}/auth/v1/health`, {
       method: 'GET',
-      headers: {
-        apikey: anonKey,
-        Authorization: `Bearer ${anonKey}`,
-      },
+      headers: { apikey: anonKey },
       signal: controller.signal,
     });
     return response.ok;

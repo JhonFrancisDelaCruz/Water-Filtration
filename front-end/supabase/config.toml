@@ -1,4 +1,29 @@
 
+[auth]
+enable_signup = true
+
+[auth.email]
+enable_signup = true
+max_frequency = "60s"
+otp_length = 6
+otp_expiry = 600
+
+[auth.email.template.recovery]
+subject = "AquaSense – Password Reset Code"
+content_path = "./supabase/templates/recovery.html"
+
+[auth.email.template.confirmation]
+subject = "Confirm your AquaSense account"
+content_path = "./supabase/templates/confirmation.html"
+
+[auth.email.template.email_change]
+subject = "Confirm your AquaSense email change"
+content_path = "./supabase/templates/email_change.html"
+
+[auth.rate_limit]
+email_sent = 4
+token_verifications = 5
+
 [functions.receive-sensor-data]
 enabled = true
 verify_jwt = false
@@ -36,6 +61,33 @@ entrypoint = "./functions/enroll-device/index.ts"
 enabled = true
 verify_jwt = true
 entrypoint = "./functions/manage-device-access/index.ts"
+[functions.submit-device-access-request]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/submit-device-access-request/index.ts"
+[functions.list-device-access-requests]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/list-device-access-requests/index.ts"
+[functions.manage-device-access-request]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/manage-device-access-request/index.ts"
+
+[functions.clear-device-history]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/clear-device-history/index.ts"
+
+[functions.claim-device]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/claim-device/index.ts"
+
+[functions.verify-device-claim]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/verify-device-claim/index.ts"
 # Specifies static files to be bundled with the function. Supports glob patterns.
 # For example, if you want to serve static HTML pages in your function:
 # static_files = [ "./functions/receive-sensor-data/*.html" ]

@@ -10,8 +10,7 @@ import {
   type JsonRecord,
 } from "./validation.ts";
 import {
-  canManageDevice,
-  getDeviceRole,
+  isActiveDevice,
   isBoundToDevice,
 } from "../_shared/deviceAuthorization.ts";
 
@@ -79,7 +78,7 @@ async function syncReadings(deviceId: string, input: unknown[]) {
     return results;
   }
 
-  return applyAcknowledgements(
+  applyAcknowledgements(
     results,
     validItems,
     Array.isArray(data) ? data : [],
@@ -87,6 +86,50 @@ async function syncReadings(deviceId: string, input: unknown[]) {
     (item) => item.device_reading_id,
     true,
   );
+
+  for (const { item, index } of validItems) {
+    if (!results[index].synced) continue;
+    const measurement: Record<string, number> = {};
+    if (typeof item.sensor_voltage === "number") {
+      measurement.sensor_voltage = item.sensor_voltage;
+    }
+    if (typeof item.ntu_value === "number") {
+      measurement.ntu_value = item.ntu_value;
+    }
+    if (!Object.keys(measurement).length) continue;
+
+    try {
+      const { data: updated, error } = await adminClient
+        .from("sensor_readings")
+        .update(measurement)
+        .eq("device_id", deviceId)
+        .eq("device_reading_id", item.device_reading_id)
+        .eq("data_source", "physical_sensor")
+        .eq("turbidity_value", item.turbidity_value)
+        .eq("water_status", item.water_status)
+        .eq("created_at", item.created_at)
+        .select("id")
+        .maybeSingle();
+      if (error) throw error;
+      if (!updated) {
+        results[index] = {
+          ...results[index],
+          synced: false,
+          reason: "measurement_conflict",
+        };
+      }
+    } catch (error) {
+      console.error("Offline NTU measurement update failed", {
+        code: errorCode(error),
+      });
+      results[index] = {
+        ...results[index],
+        synced: false,
+        reason: "measurement_sync_failed",
+      };
+    }
+  }
+  return results;
 }
 
 async function syncCycles(deviceId: string, input: unknown[]) {
@@ -190,6 +233,9 @@ Deno.serve(async (request) => {
     return respond({ error: "Owner session could not be verified" }, 503);
   }
   if (!user) return respond({ error: "A valid authenticated session is required" }, 401);
+  if (!user.email_confirmed_at) {
+    return respond({ error: "Verify your email before synchronizing device data" }, 403);
+  }
 
   const declaredSize = Number(request.headers.get("content-length") || 0);
   if (declaredSize > MAX_BODY_BYTES) return respond({ error: "Request body is too large" }, 413);
@@ -209,20 +255,39 @@ Deno.serve(async (request) => {
   }
 
   const deviceId = body.device_id.toLowerCase();
-  let role: "owner" | "admin" | "viewer" | null;
+  let device;
   try {
-    role = await getDeviceRole(() => adminClient
-      .from("aquasense_device_access")
-      .select("role")
+    const { data, error } = await adminClient
+      .from("devices")
+      .select("is_active")
+      .eq("id", deviceId)
+      .maybeSingle();
+    if (error) throw error;
+    device = data;
+  } catch (error) {
+    console.error("Device status lookup failed", { code: errorCode(error) });
+    return respond({ error: "Device status could not be verified" }, 500);
+  }
+  if (!isActiveDevice(device)) {
+    return respond({ error: "Device is inactive or unavailable" }, 403);
+  }
+
+  let owner;
+  try {
+    const result = await adminClient
+      .from("aquasense_device_owners")
+      .select("user_id")
       .eq("user_id", user.id)
       .eq("device_id", deviceId)
-      .maybeSingle());
+      .maybeSingle();
+    if (result.error) throw result.error;
+    owner = result.data;
   } catch (error) {
-    console.error("Device Admin access lookup failed", { code: errorCode(error) });
-    return respond({ error: "Device Admin access could not be checked" }, 500);
+    console.error("Device Owner access lookup failed", { code: errorCode(error) });
+    return respond({ error: "Device Owner access could not be checked" }, 500);
   }
-  if (!canManageDevice(role)) {
-    return respond({ error: "Admin access is required for this device operation" }, 403);
+  if (owner?.user_id?.toLowerCase() !== user.id.toLowerCase()) {
+    return respond({ error: "Owner access is required for this device operation" }, 403);
   }
 
   if (body.operation === "manage_alert") {

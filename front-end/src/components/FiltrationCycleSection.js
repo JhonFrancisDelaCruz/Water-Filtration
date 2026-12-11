@@ -1,211 +1,355 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Pressable, Text, View } from 'react-native';
-import Badge from './Badge';
+import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import Button from './Button';
 import Card from './Card';
+import { useThemedDialog } from './ThemedDialog';
 import { getColors, useTheme } from '../constants/theme';
 import {
-  cancelFiltrationCycle,
-  completeFiltrationCycle,
-  cycleChange,
-  cycleDurationMs,
-  formatDuration,
   getFiltrationCycles,
   startFiltrationCycle,
+  completeFiltrationCycle,
 } from '../services/filtrationCycles';
 import { useAquasense } from '../services/useAquasense';
-
-function ReadingValue({ value }) {
-  return value == null || value === '' ? '--' : `${Number(value).toFixed(1)} ADC`;
-}
+import { useDevice } from '../services/deviceContext';
+import { filterDeviceRecords } from '../services/deviceScope';
+import {
+  calculateCycleProgress,
+  getValidCompletedCycles,
+  getValidInProgressCycles,
+} from '../services/filtrationCycleRecords';
+import { classifyDataError } from '../services/networkErrors';
+import { normalizeNtuValue } from '../services/ntuMeasurements';
 
 export default function FiltrationCycleSection() {
+  const showDialog = useThemedDialog();
   const { dark } = useTheme();
   const colors = getColors(dark);
   const {
     connectionMode,
+    offlineModeEnabled,
     bleStatus,
-    activeLatest,
     bleCycleState,
-    cycleNotification,
-    clearCycleNotification,
-    isAdmin,
+    isOwner,
+    activeDeviceId,
+    activeLatest,
   } = useAquasense();
+  const { activeDevice } = useDevice();
   const [cycles, setCycles] = useState([]);
+  const [cyclesDeviceId, setCyclesDeviceId] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [busyDeviceId, setBusyDeviceId] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
 
-  const isOfflineMode = connectionMode !== 'wifi_online';
+  const requestIdRef = React.useRef(0);
+  const activeDeviceIdRef = React.useRef(activeDeviceId);
+  const isOwnerRef = React.useRef(isOwner);
+  const actionInFlightRef = React.useRef('');
+
+  useLayoutEffect(() => {
+    activeDeviceIdRef.current = activeDeviceId;
+    isOwnerRef.current = isOwner;
+  }, [activeDeviceId, isOwner]);
 
   const refresh = useCallback(async () => {
-    try {
-      setCycles(await getFiltrationCycles({ preferOffline: connectionMode === 'bluetooth_offline' }));
-      setError('');
-    } catch (e) {
-      setError(e?.message || 'Could not load filtration cycles.');
-    } finally {
+    const requestId = ++requestIdRef.current;
+    if (!activeDeviceId) {
+      setCycles([]);
+      setCyclesDeviceId('');
       setLoading(false);
+      setLoadError('');
+      return;
     }
-  }, [connectionMode]);
+    setLoading(true);
+    try {
+      const next = await getFiltrationCycles({
+        deviceId: activeDeviceId,
+        preferOffline: offlineModeEnabled || connectionMode !== 'wifi_online',
+      });
+      if (requestId === requestIdRef.current && activeDeviceIdRef.current === activeDeviceId) {
+        setCycles(filterDeviceRecords(next, activeDeviceId));
+        setCyclesDeviceId(activeDeviceId);
+        setLoadError('');
+      }
+    } catch (error) {
+      if (requestId === requestIdRef.current && activeDeviceIdRef.current === activeDeviceId) {
+        const dataError = classifyDataError(error);
+        console.error('[Data] Filtration-cycle request failed', {
+          kind: dataError.kind,
+          code: error?.code || '',
+          status: Number(error?.status || error?.context?.status || 0),
+        });
+        setLoadError(dataError.message);
+      }
+    } finally {
+      if (requestId === requestIdRef.current && activeDeviceIdRef.current === activeDeviceId) {
+        setLoading(false);
+      }
+    }
+  }, [activeDeviceId, connectionMode, offlineModeEnabled]);
 
   useEffect(() => {
     const timer = setTimeout(() => { void refresh(); }, 0);
     return () => clearTimeout(timer);
   }, [refresh, bleCycleState]);
 
-  const current = cycles.find((cycle) => cycle.status === 'in_progress');
-  const completed = cycles.filter((cycle) => cycle.status === 'completed');
-  const changes = completed.map(cycleChange).filter((value) => value != null);
-  const durations = completed.map(cycleDurationMs).filter((value) => value != null);
-  const averageChange = changes.length ? changes.reduce((sum, value) => sum + value, 0) / changes.length : null;
-  const totalDuration = durations.reduce((sum, value) => sum + value, 0);
-  const lastCompleted = completed[0];
+  const visibleCycles = cyclesDeviceId === activeDeviceId
+    ? filterDeviceRecords(cycles, activeDeviceId)
+    : [];
+  const cyclesLoaded = cyclesDeviceId === activeDeviceId;
+  const visibleLoading = Boolean(activeDeviceId && (
+    !loadError && (loading || !cyclesLoaded)
+  ));
+  const visibleBusy = busyDeviceId === activeDeviceId && busy;
+  const completedRecords = visibleCycles.filter((cycle) => cycle.status === 'completed');
+  const completed = getValidCompletedCycles(completedRecords, activeDeviceId);
+  const activeRecords = visibleCycles.filter((cycle) => cycle.status === 'in_progress');
+  const activeCycles = getValidInProgressCycles(activeRecords, activeDeviceId);
+  const activeCycle = activeCycles.length === 1 && activeRecords.length === 1
+    ? activeCycles[0]
+    : null;
+  const hasInvalidActiveCycle = activeCycles.length > 1 || activeRecords.length > activeCycles.length;
 
-  const latestAdc = activeLatest?.turbidity_value ?? null;
-  const actionOptions = {
-    isAdmin,
-    offlineMode: isOfflineMode,
-    latestTurbidity: latestAdc,
-    keepConnected: bleStatus === 'connected',
-  };
+  const configuredTarget = Number(activeDevice?.total_cycles);
+  const validConfiguredTarget = Number.isSafeInteger(configuredTarget) && configuredTarget > 0
+    ? configuredTarget
+    : null;
+  const estimatedTarget = validConfiguredTarget;
+  const estimatedAdditional = !visibleLoading && cyclesLoaded && estimatedTarget
+    ? Math.max(0, estimatedTarget - completed.length)
+    : null;
+  const activeProgress = calculateCycleProgress(completed.length, estimatedTarget);
+
+  if (!activeDeviceId) {
+    return (
+      <Card>
+        <Text style={[styles.title, { color: colors.textStrong }]}>Filtration Cycle</Text>
+        <Text style={[styles.note, { color: colors.mutedText }]}>
+          Register an AquaSense device to track filtration cycles.
+        </Text>
+      </Card>
+    );
+  }
 
   const runAction = async (action) => {
+    const deviceId = activeDeviceId;
+    if (!deviceId || activeDeviceIdRef.current !== deviceId) return;
+    if (!isOwnerRef.current) {
+      setActionError('Verified Owner access is required.');
+      return;
+    }
+    if (actionInFlightRef.current === deviceId) return;
+    actionInFlightRef.current = deviceId;
+    setBusyDeviceId(deviceId);
     setBusy(true);
-    setError('');
+    setActionError('');
     try {
       await action();
       await refresh();
-    } catch (e) {
-      setError(e?.message || 'Cycle action failed.');
+    } catch (error) {
+      setActionError(error?.message || 'The filtration cycle action failed.');
+      await refresh();
     } finally {
       setBusy(false);
+      actionInFlightRef.current = '';
     }
   };
 
-  const askStart = () => Alert.alert(
-    'Start a new cycle?',
-    isOfflineMode
-      ? 'Start an offline filtration cycle directly on the ESP32-S3 via Bluetooth. It will sync to Supabase when internet returns.'
-      : 'Confirm that you have manually returned the water to the filtration system. Sensor changes alone do not start a cycle.',
-    [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Start cycle', onPress: () => { void runAction(() => startFiltrationCycle(actionOptions)); } },
-    ],
-  );
+  const startCycle = async () => {
+    if (!activeDeviceId) throw new Error('Select an authorized device first.');
+    if (activeRecords.length) {
+      throw new Error('An active cycle is already recorded. Refresh cycle data before starting another.');
+    }
+    await startFiltrationCycle({
+      deviceId: activeDeviceId,
+      isOwner,
+      offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
+      keepConnected: bleStatus === 'connected',
+      latestTurbidity: normalizeNtuValue(activeLatest?.ntu_value),
+    });
+  };
 
-  const askComplete = () => Alert.alert(
-    'Stop & complete this cycle?',
-    'This stops the active filtration cycle on the ESP32-S3 and records the latest turbidity value.',
-    [
-      { text: 'Keep running', style: 'cancel' },
-      { text: 'Complete', onPress: () => { void runAction(() => completeFiltrationCycle(current.id, actionOptions)); } },
-    ],
-  );
+  const confirmCompletion = () => {
+    if (!activeCycle || !isOwner || visibleBusy || visibleLoading || hasInvalidActiveCycle) return;
+    showDialog(
+      'Complete filtration cycle?',
+      'Confirm that you manually finished this filtration cycle.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Complete Cycle',
+          onPress: () => {
+            void runAction(() => completeFiltrationCycle(activeCycle.id, {
+              deviceId: activeDeviceId,
+              isOwner,
+              offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
+              keepConnected: bleStatus === 'connected',
+              latestTurbidity: normalizeNtuValue(activeLatest?.ntu_value),
+            }));
+          },
+        },
+      ],
+    );
+  };
 
-  const askCancel = () => Alert.alert(
-    'Cancel this cycle?',
-    'Use this if the cycle was started by mistake. It will remain marked as cancelled in the history.',
-    [
-      { text: 'Keep cycle', style: 'cancel' },
-      { text: 'Cancel cycle', style: 'destructive', onPress: () => { void runAction(() => cancelFiltrationCycle(current.id, actionOptions)); } },
-    ],
-  );
+  const completedValue = visibleLoading
+    ? '…'
+    : !cyclesLoaded
+      ? '--'
+      : String(completed.length);
+  const estimateValue = visibleLoading
+    ? '…'
+    : estimatedAdditional === null
+      ? '--'
+      : String(estimatedAdditional);
 
   return (
-    <Card title="Filtration cycles" icon="refresh">
-      <Text style={{ color: colors.mutedText, fontSize: 12, lineHeight: 17 }}>
-        {!isAdmin
-          ? 'Viewer mode is read-only. Sign in with an authorized Admin account to control filtration cycles.'
-          : isOfflineMode
-          ? 'Offline BLE control active: cycles run directly on the ESP32-S3 and sync when internet returns.'
-          : 'Record a cycle when water is manually returned through the filter. Sensor readings never count as cycles by themselves.'}
-      </Text>
-
-      {cycleNotification ? (
-        <View style={{
-          marginTop: 10,
-          padding: 10,
-          borderRadius: 10,
-          backgroundColor: cycleNotification.type === 'completed' ? colors.successBg : colors.softBlue,
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-        }}>
-          <Text style={{
-            flex: 1,
-            fontSize: 12,
-            fontWeight: '600',
-            color: cycleNotification.type === 'completed' ? colors.success : colors.link,
-          }}>
-            {cycleNotification.message}
+    <Card>
+      <View style={styles.headerRow}>
+        <Text style={[styles.title, { color: colors.textStrong }]}>Filtration Cycle</Text>
+        <View style={[
+          styles.statusBadge,
+          { backgroundColor: activeCycle ? colors.successBg : colors.neutralBg },
+        ]}>
+          <Text style={[
+            styles.statusText,
+            { color: activeCycle ? colors.success : colors.link },
+          ]}>
+            {activeCycle ? 'In Progress' : 'Ready'}
           </Text>
-          <Pressable onPress={clearCycleNotification} accessibilityRole="button">
-            <Text style={{ fontSize: 11, fontWeight: '600', color: colors.mutedText }}>Dismiss</Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
-        <View style={{ flex: 1, backgroundColor: colors.surface, borderRadius: 12, padding: 11 }}>
-          <Text style={{ color: colors.mutedText, fontSize: 11 }}>Current cycle</Text>
-          <Text style={{ color: colors.textStrong, fontWeight: '700', marginTop: 4 }}>{current ? `Cycle #${current.cycle_number}` : 'None active'}</Text>
-        </View>
-        <View style={{ flex: 1, backgroundColor: colors.surface, borderRadius: 12, padding: 11 }}>
-          <Text style={{ color: colors.mutedText, fontSize: 11 }}>Completed cycles</Text>
-          <Text style={{ color: colors.textStrong, fontWeight: '700', marginTop: 4 }}>{completed.length}</Text>
         </View>
       </View>
-      <Text style={{ color: colors.text, fontSize: 12, marginTop: 12 }}>
-        Status: {current ? `In progress (${current.source_mode === 'ble_offline' ? 'BLE Offline' : 'Online'})` : loading ? 'Loading cycles' : 'Ready to start'}
-      </Text>
-      {current ? (
-        <Text style={{ color: colors.mutedText, fontSize: 12, marginTop: 4 }}>
-          Started {new Date(current.started_at).toLocaleString()} - initial {ReadingValue({ value: current.initial_turbidity })}
-        </Text>
-      ) : null}
-      {lastCompleted ? <Text style={{ color: colors.mutedText, fontSize: 12, marginTop: 4 }}>Last completed {new Date(lastCompleted.completed_at).toLocaleString()}</Text> : null}
-      {error ? <Text style={{ color: colors.danger, fontSize: 12, marginTop: 10 }}>{error}</Text> : null}
-      {isAdmin && current ? (
-        <View style={{ gap: 8, marginTop: 12 }}>
-          <Button title={busy ? 'Updating…' : 'Stop & Complete Cycle'} icon="check" onPress={askComplete} disabled={busy} />
-          <Button title="Cancel Incorrect Cycle" onPress={askCancel} variant="ghost" disabled={busy} />
-        </View>
-      ) : isAdmin ? (
-        <Button title={busy ? 'Starting…' : 'Start New Cycle'} icon="refresh" onPress={askStart} disabled={busy || loading} style={{ marginTop: 12 }} />
-      ) : null}
 
-      <View style={{ marginTop: 18 }}>
-        <Text style={{ color: colors.textStrong, fontWeight: '700', fontSize: 13 }}>Filtration statistics</Text>
-        <Text style={{ color: colors.mutedText, fontSize: 12, marginTop: 7 }}>Average raw ADC change: {averageChange == null ? '--' : `${averageChange > 0 ? '+' : ''}${averageChange.toFixed(1)} ADC`}</Text>
-        <Text style={{ color: colors.mutedText, fontSize: 12, marginTop: 4 }}>Total filtration duration: {formatDuration(totalDuration)}</Text>
-        <Text style={{ color: colors.mutedText, fontSize: 11, lineHeight: 16, marginTop: 6 }}>A best turbidity improvement cannot be identified until sensor direction and thresholds are calibrated. ADC change does not indicate drinking-water safety.</Text>
-      </View>
-
-      <View style={{ marginTop: 16 }}>
-        <Text style={{ color: colors.textStrong, fontWeight: '700', fontSize: 13 }}>Cycle history</Text>
-        {!cycles.length && !loading ? <Text style={{ color: colors.mutedText, fontSize: 12, marginTop: 8 }}>{error ? 'Cycle history is unavailable.' : 'No cycles have been recorded yet.'}</Text> : null}
-        {cycles.slice(0, 10).map((cycle) => {
-          const change = cycleChange(cycle);
-          const duration = cycleDurationMs(cycle);
-          return (
-            <View key={cycle.id} style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 10, marginTop: 10 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <Text style={{ color: colors.textStrong, fontWeight: '600', fontSize: 12 }}>
-                  Cycle #{cycle.cycle_number} - {cycle.status.replace('_', ' ')}
-                </Text>
-                {cycle.source_mode === 'ble_offline' && !cycle.synced ? (
-                  <Badge text="Offline · pending sync" tone="yellow" />
-                ) : null}
-              </View>
-              <Text style={{ color: colors.mutedText, fontSize: 11, marginTop: 3 }}>Start {new Date(cycle.started_at).toLocaleString()}</Text>
-              {cycle.completed_at ? <Text style={{ color: colors.mutedText, fontSize: 11, marginTop: 3 }}>Complete {new Date(cycle.completed_at).toLocaleString()} - {formatDuration(duration)}</Text> : null}
-              <Text style={{ color: colors.mutedText, fontSize: 11, marginTop: 3 }}>Initial {ReadingValue({ value: cycle.initial_turbidity })} - final {ReadingValue({ value: cycle.final_turbidity })} - change {change == null ? '--' : `${change > 0 ? '+' : ''}${change.toFixed(1)} ADC`}</Text>
+      {!activeCycle ? (
+        <>
+          <View style={styles.statsRow}>
+            <View style={[styles.statBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+              <Text style={[styles.statLabel, { color: colors.mutedText }]}>Completed cycles</Text>
+              <Text style={[styles.statValue, { color: colors.textStrong }]}>{completedValue}</Text>
             </View>
-          );
-        })}
-      </View>
+            {estimatedTarget !== null ? (
+              <View style={[styles.statBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+                <Text style={[styles.statLabel, { color: colors.mutedText }]}>Cycles remaining to target</Text>
+                <Text style={[styles.statValue, { color: colors.textStrong }]}>{estimateValue}</Text>
+              </View>
+            ) : null}
+          </View>
+
+          {estimatedTarget !== null ? (
+            <Text style={[styles.explanation, { color: colors.mutedText }]}>
+              Remaining count uses the configured device cycle target. It is not estimated from sensor readings or NTU.
+            </Text>
+          ) : null}
+
+          {loadError ? (
+            <View>
+              <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
+                {loadError}
+              </Text>
+              <Button
+                title={loading ? 'Retrying…' : 'Retry cycle data'}
+                icon="refresh"
+                variant="ghost"
+                height={40}
+                style={styles.retryButton}
+                loading={loading}
+                disabled={loading}
+                onPress={() => { void refresh(); }}
+              />
+            </View>
+          ) : null}
+          {actionError ? (
+            <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
+              {actionError}
+            </Text>
+          ) : null}
+          {hasInvalidActiveCycle ? (
+            <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
+              Active cycle records are inconsistent. Refresh before continuing.
+            </Text>
+          ) : null}
+
+          <Button
+            title={visibleBusy ? 'Starting…' : 'Start Cycle'}
+            icon="refresh"
+            loading={visibleBusy}
+            onPress={() => { void runAction(startCycle); }}
+            disabled={
+              !isOwner
+              || !activeDeviceId
+              || visibleLoading
+              || visibleBusy
+              || Boolean(loadError)
+              || hasInvalidActiveCycle
+            }
+            height={44}
+          />
+        </>
+      ) : (
+        <>
+          <View style={styles.activeRow}>
+            <View>
+              <Text style={[styles.activeLabel, { color: colors.mutedText }]}>Current cycle</Text>
+              <Text style={[styles.cycleNumber, { color: colors.textStrong }]}>
+                {String(activeCycle.cycle_number).padStart(2, '0')}
+              </Text>
+            </View>
+            {activeProgress !== null ? (
+              <Text style={[styles.progressValue, { color: colors.textStrong }]}>
+                {`${activeProgress}%`}
+              </Text>
+            ) : null}
+          </View>
+          {activeProgress !== null ? (
+            <View style={[styles.progressTrack, { backgroundColor: colors.trackBg }]}>
+              <View
+                style={[
+                  styles.progressFill,
+                  {
+                    width: `${activeProgress}%`,
+                    backgroundColor: colors.accent,
+                  },
+                ]}
+              />
+            </View>
+          ) : null}
+
+          {actionError ? (
+            <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger }]}>
+              {actionError}
+            </Text>
+          ) : null}
+          <Button
+            title={visibleBusy ? 'Completing…' : 'Complete Cycle'}
+            icon="check"
+            loading={visibleBusy}
+            onPress={confirmCompletion}
+            disabled={!isOwner || visibleBusy || visibleLoading}
+            height={44}
+          />
+        </>
+      )}
     </Card>
   );
 }
+
+const styles = StyleSheet.create({
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, paddingBottom: 10 },
+  title: { fontSize: 15, fontWeight: '700' },
+  statusBadge: { borderRadius: 12, paddingHorizontal: 9, paddingVertical: 5 },
+  statusText: { fontSize: 11, fontWeight: '700' },
+  statsRow: { flexDirection: 'row', gap: 8, marginTop: 2 },
+  statBox: { flex: 1, minHeight: 82, borderWidth: 1, borderRadius: 12, padding: 12, justifyContent: 'space-between' },
+  statLabel: { fontSize: 11, lineHeight: 15 },
+  statValue: { fontSize: 24, fontWeight: '800', marginTop: 8 },
+  explanation: { fontSize: 10, lineHeight: 15, marginTop: 8, marginBottom: 10 },
+  error: { fontSize: 11, lineHeight: 16, marginBottom: 8 },
+  retryButton: { alignSelf: 'flex-start', marginBottom: 8, paddingHorizontal: 12 },
+  activeRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginTop: 4 },
+  activeLabel: { fontSize: 11 },
+  cycleNumber: { fontSize: 28, lineHeight: 34, fontWeight: '800', marginTop: 2 },
+  progressValue: { fontSize: 20, lineHeight: 26, fontWeight: '800' },
+  progressTrack: { height: 7, borderRadius: 4, overflow: 'hidden', marginTop: 10, marginBottom: 14 },
+  progressFill: { height: '100%', borderRadius: 4 },
+});

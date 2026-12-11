@@ -4,6 +4,8 @@ export type ValidReading = JsonRecord & {
   device_id: string;
   device_reading_id: string;
   turbidity_value: number;
+  sensor_voltage?: number | null;
+  ntu_value?: number | null;
   water_status: string;
   created_at: string;
 };
@@ -58,16 +60,34 @@ function isIsoTimestamp(value: unknown): value is string {
 }
 
 export function isValidReading(value: unknown): value is ValidReading {
-  return isRecord(value)
-    && isUuid(value.device_id)
-    && isUuid(value.device_reading_id)
-    && typeof value.turbidity_value === "number"
-    && Number.isInteger(value.turbidity_value)
-    && value.turbidity_value >= 0
-    && value.turbidity_value <= 4095
-    && typeof value.water_status === "string"
-    && WATER_STATUSES.has(value.water_status)
-    && isIsoTimestamp(value.created_at);
+  if (!isRecord(value)) return false;
+  if (!isUuid(value.device_id)
+      || !isUuid(value.device_reading_id)
+      || typeof value.turbidity_value !== "number"
+      || !Number.isInteger(value.turbidity_value)
+      || value.turbidity_value < 0
+      || value.turbidity_value > 4095
+      || typeof value.water_status !== "string"
+      || !WATER_STATUSES.has(value.water_status)
+      || !isIsoTimestamp(value.created_at)) {
+    return false;
+  }
+
+  const sensorVoltage = value.sensor_voltage;
+  const ntuValue = value.ntu_value;
+  const validVoltage = sensorVoltage === undefined || sensorVoltage === null
+    || (typeof sensorVoltage === "number"
+      && Number.isFinite(sensorVoltage)
+      && sensorVoltage >= 0
+      && sensorVoltage <= 5);
+  const validNtu = ntuValue === undefined || ntuValue === null
+    || (typeof ntuValue === "number"
+      && Number.isFinite(ntuValue)
+      && ntuValue >= 0
+      && ntuValue <= 3000);
+  return validVoltage
+    && validNtu
+    && !(typeof ntuValue === "number" && typeof sensorVoltage !== "number");
 }
 
 function isNullableAdc(value: unknown) {

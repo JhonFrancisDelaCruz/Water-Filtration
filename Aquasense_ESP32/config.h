@@ -14,14 +14,20 @@
 // This board has one analog turbidity output connected to GPIO4.
 // The legacy BLE mode characteristic is retained and reports analog mode.
 
-// Assumes 10 kOhm from sensor AO to GPIO4 and 20 kOhm from GPIO4 to GND.
-// This 1.5 ratio yields 3.0 V at 4.5 V AO, but 3.33 V at 5.0 V AO.
-// Verify the module's maximum AO and actual resistor values before connecting; attenuation is not protection.
-#define TURBIDITY_DIVIDER_RATIO 1.5f
+// 10 kOhm and 5.1 kOhm in series from sensor AO to GPIO4; 20 kOhm from GPIO4 to GND.
+// The sensor-output to ADC-input multiplier is (10k + 5.1k + 20k) / 20k = 1.755.
+#define TURBIDITY_DIVIDER_MULTIPLIER 1.755f
+// Set to the measured SEN0189 clean-water AO voltage (volts). Zero disables NTU output.
+#define TURBIDITY_V_CLEAR_VOLTS 3.72f
 #define TURBIDITY_SAMPLE_COUNT 50
 #define TURBIDITY_TRIM_COUNT 10
 #define TURBIDITY_SAMPLE_INTERVAL_MS 5UL
+#define TURBIDITY_MEDIAN_WINDOW_SIZE 3U
 #define TURBIDITY_MAX_SPREAD_ADC 200
+// A moderate EMA damps residual window noise; large stable-window changes still reset immediately.
+#define TURBIDITY_EMA_ALPHA 0.35f
+// Require three consecutive 50-sample windows before publishing a measurement.
+#define TURBIDITY_STABILITY_WINDOWS 3U
 #define TURBIDITY_RAIL_LOW_MV 50
 #define TURBIDITY_RAIL_HIGH_MV 3200
 #define TURBIDITY_ADC_RAIL_HIGH_COUNTS 4090
@@ -45,13 +51,13 @@
 #define AQUASENSE_BLE_MODE_CHAR "7a8e0008-4d3b-4c2a-9f61-425541515345"
 #define AQUASENSE_BLE_ADMIN_CHALLENGE_CHAR "7a8e0009-4d3b-4c2a-9f61-425541515345"
 #define AQUASENSE_BLE_ADMIN_AUTH_CHAR "7a8e000a-4d3b-4c2a-9f61-425541515345"
+#define AQUASENSE_BLE_DEVICE_ID_CHAR "7a8e000b-4d3b-4c2a-9f61-425541515345"
 
 #define BLE_TURBIDITY_NOTIFY_INTERVAL_MS 2000UL
 
 // EMQX
 #define AQUASENSE_MQTT_HOST "xcc10f2a.ala.asia-southeast1.emqxsl.com"
 #define AQUASENSE_MQTT_PORT 8883
-#define AQUASENSE_MQTT_TOPIC "aquasense/turbidity"
 #define AQUASENSE_MQTT_PUBLISH_INTERVAL_MS 5000UL
 #define AQUASENSE_MQTT_RECONNECT_INTERVAL_MS 10000UL
 #define AQUASENSE_MQTT_QUEUE_CAPACITY 2000U
@@ -59,6 +65,10 @@
 #if TURBIDITY_SAMPLE_COUNT < 3 || TURBIDITY_SAMPLE_COUNT > 255 || \
     TURBIDITY_TRIM_COUNT * 2 >= TURBIDITY_SAMPLE_COUNT
 #error "Turbidity sample/trim configuration is invalid."
+#endif
+
+#if TURBIDITY_MEDIAN_WINDOW_SIZE != 3
+#error "The turbidity median filter currently requires a three-sample window."
 #endif
 
 #if TURBIDITY_ADC_RAIL_HIGH_COUNTS < 1 || TURBIDITY_ADC_RAIL_HIGH_COUNTS > 4095

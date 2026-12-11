@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import {
-  aquasenseDeviceId,
   checkInternetReachable,
   getDeviceActivity,
   getDeviceSnapshot,
@@ -22,9 +21,11 @@ import {
   isBleConnected,
   newOperationId,
   readBleCharacteristic,
+  subscribeBleAdapterState,
   subscribeBleCharacteristic,
   subscribeBleDisconnect,
   subscribeBleStatus,
+  verifyBleDeviceIdentity,
   writeBleCommand,
 } from './provisioning';
 import {
@@ -41,29 +42,41 @@ import {
   markOfflineCyclesSynced,
   markOfflineAlertsSynced,
   markOfflineReadingsSynced,
+  cacheCloudReadings,
   saveOfflineAlert,
   saveOfflineReading,
   saveLastKnownDeviceOnline,
   upsertOfflineCycle,
 } from './offlineStorage';
-import { recordAlertEvent, recordCloudSyncFailure } from './alertEvents';
-import { useAuth } from './auth';
+import {
+  recordAlertEvent,
+  recordCloudSyncFailure,
+  recordSensorUncalibratedAlert,
+  resolveSensorUncalibratedAlerts,
+} from './alertEvents';
+import { useDevice } from './deviceContext';
+import {
+  createRequestEpoch,
+  filterDeviceRecords,
+} from './deviceScope';
+import {
+  createEmptySensorCalibration,
+} from './sensorCalibrationMath';
+import {
+  loadSensorCalibration,
+  resetSensorCalibration,
+  saveSensorCalibration,
+  saveSensorCalibrationDraft,
+} from './sensorCalibrationStorage';
+import { mergeSensorReadings } from './sensorReadings';
+import { getBleReconnectDelay, getBleReconnectStatus } from './bleConnectionPolicy';
+import { normalizeNtuValue } from './ntuMeasurements';
+import { classifyDataError } from './networkErrors';
+import { getSensorAlertTransition } from './sensorAlertLifecycle';
 
 const AquasenseContext = createContext(null);
 const MAX_READINGS_IN_MEMORY = 200;
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function readingKey(row) {
-  return String(row.id ?? row.device_reading_id ?? `${row.device_id}:${row.created_at}:${row.turbidity_value}`);
-}
-
-function mergeReading(readings, incoming) {
-  const byId = new Map(readings.map((row) => [readingKey(row), row]));
-  byId.set(readingKey(incoming), incoming);
-  return [...byId.values()]
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || Number(b.id) - Number(a.id))
-    .slice(0, MAX_READINGS_IN_MEMORY);
-}
 
 function mapBleStatusCode(code) {
   switch (code) {
@@ -100,6 +113,14 @@ function parseBleTurbidityPayload(raw) {
   const statusInfo = mapBleStatusCode(parts[2].trim());
   const readingId = parts[6] ? parts[6].trim() : '';
   const persist = parts[7].trim() === '1';
+  const sensorVoltageText = parts[8]?.trim() || '';
+  const sensorVoltage = /^-?\d+(\.\d+)?$/.test(sensorVoltageText)
+    ? Number(sensorVoltageText)
+    : null;
+  const ntuText = parts[9]?.trim() || '';
+  const ntuValue = /^-?\d+(\.\d+)?$/.test(ntuText)
+    ? Number(ntuText)
+    : null;
 
   const createdAt = Number.isFinite(epoch) && epoch > 1700000000
     ? new Date(epoch * 1000).toISOString()
@@ -110,6 +131,12 @@ function parseBleTurbidityPayload(raw) {
     valid: validFlag === '1' && Number.isInteger(adc) && adc >= 0 && adc <= 4095,
     waterStatus: statusInfo.waterStatus,
     fault: statusInfo.fault,
+    sensorVoltage: Number.isFinite(sensorVoltage) && sensorVoltage >= 0 && sensorVoltage <= 5
+      ? sensorVoltage
+      : null,
+    ntuValue: Number.isFinite(ntuValue) && ntuValue >= 0 && ntuValue <= 3000
+      ? ntuValue
+      : null,
     spread: Number.isFinite(spread) ? spread : 0,
     createdAt,
     readingId: UUID_V4_RE.test(readingId) ? readingId : '',
@@ -160,15 +187,27 @@ function parseBleDeviceState(raw) {
 }
 
 export function AquasenseProvider({ children, refreshMs = 30000 }) {
-  const { isAdmin } = useAuth();
+  const {
+    activeDevice,
+    activeDeviceId,
+    isOwner,
+    offlineModeEnabled,
+    offlineModeLoading,
+    loading: deviceLoading,
+    error: deviceSelectionError,
+  } = useDevice();
   const [snapshot, setSnapshot] = useState({ device: null, readings: [] });
-  const [loading, setLoading] = useState(true);
+  const [realtimeReadings, setRealtimeReadings] = useState([]);
+  const [sensorCalibration, setSensorCalibration] = useState(createEmptySensorCalibration);
+  const [sensorCalibrationLoading, setSensorCalibrationLoading] = useState(Boolean(activeDeviceId));
+  const [sensorCalibrationError, setSensorCalibrationError] = useState('');
+  const [loading, setLoading] = useState(Boolean(activeDeviceId));
   const [error, setError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
-  const [backendStatus, setBackendStatus] = useState(isBackendConfigured ? 'connecting' : 'unconfigured');
+  const [backendStatus, setBackendStatus] = useState(isBackendConfigured ? 'unselected' : 'unconfigured');
 
   // BLE Offline Live Monitoring state
-  const [bleStatus, setBleStatus] = useState('disconnected'); // 'disconnected' | 'connecting' | 'connected' | 'error'
+  const [bleStatus, setBleStatus] = useState('disconnected'); // 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error'
   const [bleError, setBleError] = useState('');
   const [deviceLinkState, setDeviceLinkState] = useState(null);
   const [bleReadings, setBleReadings] = useState([]);
@@ -190,85 +229,248 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const inFlight = useRef(false);
   const syncInFlight = useRef(false);
+  const syncIdleWaiters = useRef([]);
+  const historyClearInProgress = useRef(false);
   const bleConnecting = useRef(false);
   const manualBleDisconnect = useRef(false);
   const bleAutoReconnectRef = useRef(false);
   const reconnectTimerRef = useRef(null);
   const reconnectAttemptsRef = useRef(0);
+  const bleAdapterSubRef = useRef(null);
+  const bleAdapterPoweredOnRef = useRef(false);
+  const scheduleBleReconnectRef = useRef(null);
+  const bleAdapterStateHandlerRef = useRef(null);
   const turbiditySubRef = useRef(null);
   const cycleSubRef = useRef(null);
   const statusSubRef = useRef(null);
   const lastSavedPersistMsRef = useRef(0);
   const lastAlertStatusRef = useRef(null);
   const sensorAlertStateRef = useRef(null);
-  const cloudCalibrationAlertedRef = useRef(false);
   const previousDeviceOnlineRef = useRef(null);
   const prevCycleStateRef = useRef(null);
   const mountedRef = useRef(true);
-  const wasAdminRef = useRef(isAdmin);
+  const wasOwnerRef = useRef(isOwner);
+  const activeDeviceIdRef = useRef(activeDeviceId);
+  const backendDeviceIdRef = useRef('');
+  const errorDeviceIdRef = useRef(activeDeviceId);
+  const lastSyncedDeviceIdRef = useRef(activeDeviceId);
+  const bleErrorDeviceIdRef = useRef(activeDeviceId);
+  const loadingDeviceIdRef = useRef(activeDeviceId);
+  const countDeviceIdRef = useRef(activeDeviceId);
+  const bleBoundDeviceIdRef = useRef('');
+  const requestEpoch = useRef(createRequestEpoch());
+  const calibrationRequestId = useRef(0);
+  const syncDeviceIdRef = useRef('');
+
+  useEffect(() => {
+    activeDeviceIdRef.current = activeDeviceId;
+  }, [activeDeviceId]);
+
+  const setScopedBackendStatus = useCallback((deviceId, status) => {
+    if (activeDeviceIdRef.current !== deviceId) return;
+    backendDeviceIdRef.current = deviceId;
+    setBackendStatus(status);
+  }, []);
 
   const reloadLocalCounts = useCallback(async () => {
+    const deviceId = activeDeviceId;
+    if (!deviceId) {
+      if (mountedRef.current) {
+        setOfflineReadings([]);
+        setOfflineAlerts([]);
+        setUnsyncedCount(0);
+      }
+      return { readings: [], unsyncedTotal: 0, error: null };
+    }
     try {
       const [readings, unsyncedR, unsyncedC, alerts, unsyncedA] = await Promise.all([
-        getOfflineReadings(),
-        getUnsyncedOfflineReadings(),
-        getUnsyncedOfflineCycles(),
-        getOfflineAlerts(),
-        getUnsyncedOfflineAlerts(),
+        getOfflineReadings(deviceId),
+        getUnsyncedOfflineReadings(deviceId),
+        getUnsyncedOfflineCycles(deviceId),
+        getOfflineAlerts(deviceId),
+        getUnsyncedOfflineAlerts(deviceId),
       ]);
-      if (!mountedRef.current) return { readings: [], unsyncedTotal: 0 };
+      if (!mountedRef.current || activeDeviceIdRef.current !== deviceId) {
+        return { readings: [], unsyncedTotal: 0 };
+      }
       setOfflineReadings(readings);
       setOfflineAlerts(alerts);
+      countDeviceIdRef.current = deviceId;
       const total = unsyncedR.length + unsyncedC.length + unsyncedA.length;
       setUnsyncedCount(total);
       return { readings, unsyncedTotal: total, error: null };
     } catch (queueError) {
-      if (mountedRef.current) {
+      if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
         setSyncStatus('error');
         setSyncError(`Could not read the local synchronization queue: ${queueError?.message || 'storage error'}`);
       }
       return { readings: [], unsyncedTotal: null, error: queueError };
     }
-  }, []);
+  }, [activeDeviceId]);
+
+  const isCurrentDevice = useCallback((deviceId) => (
+    mountedRef.current && Boolean(deviceId) && activeDeviceIdRef.current === deviceId
+  ), []);
 
   const refresh = useCallback(async () => {
     if (!isBackendConfigured) {
+      backendDeviceIdRef.current = '';
       setBackendStatus('unconfigured');
       setLoading(false);
       return;
     }
-    if (inFlight.current) return;
-    inFlight.current = true;
-    try {
-      const next = await getDeviceSnapshot();
-      if (!mountedRef.current) return;
-      setSnapshot((current) => {
-        const rows = new Map(current.readings.map((row) => [readingKey(row), row]));
-        for (const row of next.readings) rows.set(readingKey(row), row);
-        const readings = [...rows.values()]
-          .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || Number(b.id) - Number(a.id))
-          .slice(0, MAX_READINGS_IN_MEMORY);
-        return { ...next, readings };
-      });
-      setLastSyncedAt(new Date());
+    const deviceId = activeDeviceId;
+    if (!deviceId) {
+      backendDeviceIdRef.current = '';
+      setSnapshot({ device: null, readings: [] });
+      setRealtimeReadings([]);
+      setBackendStatus(deviceLoading ? 'connecting' : 'unselected');
+      setLoading(Boolean(deviceLoading));
       setError('');
-      setBackendStatus('connected');
-    } catch (e) {
-      if (!mountedRef.current) return;
-      setError(e?.message || 'Could not load device data.');
-      setBackendStatus((status) => (status === 'connected' ? 'reconnecting' : 'disconnected'));
-    } finally {
-      inFlight.current = false;
-      if (mountedRef.current) setLoading(false);
+      return;
     }
-  }, []);
+    const requestId = requestEpoch.current.begin();
+    try {
+      const next = await getDeviceSnapshot(deviceId);
+      if (!mountedRef.current
+          || activeDeviceIdRef.current !== deviceId
+          || !requestEpoch.current.isCurrent(requestId)) return;
+      const readings = filterDeviceRecords(next.readings, deviceId).slice(0, MAX_READINGS_IN_MEMORY);
+      setSnapshot({
+        ...next,
+        readings,
+      });
+      void cacheCloudReadings(deviceId, readings)
+        .then(() => {
+          if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
+            void reloadLocalCounts();
+          }
+        })
+        .catch((cacheError) => {
+          if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
+            setSyncStatus('error');
+            setSyncError(`Could not cache cloud sensor readings: ${cacheError?.message || 'storage error'}`);
+          }
+        });
+      setLastSyncedAt(new Date());
+      lastSyncedDeviceIdRef.current = deviceId;
+      errorDeviceIdRef.current = deviceId;
+      setError('');
+      setScopedBackendStatus(deviceId, 'connected');
+    } catch (e) {
+      if (!mountedRef.current
+          || activeDeviceIdRef.current !== deviceId
+          || !requestEpoch.current.isCurrent(requestId)) return;
+      errorDeviceIdRef.current = deviceId;
+      const dataError = classifyDataError(e);
+      console.error('[Data] Device snapshot request failed', {
+        kind: dataError.kind,
+        code: e?.code || '',
+        status: Number(e?.status || e?.context?.status || 0),
+      });
+      setError(dataError.message);
+      setScopedBackendStatus(deviceId, (status) => (
+        status === 'connected' ? 'reconnecting' : 'disconnected'
+      ));
+    } finally {
+      if (mountedRef.current
+          && activeDeviceIdRef.current === deviceId
+          && requestEpoch.current.isCurrent(requestId)) setLoading(false);
+    }
+  }, [activeDeviceId, deviceLoading, reloadLocalCounts, setScopedBackendStatus]);
+
+  const clearLiveSensorReadings = useCallback((deviceId) => {
+    if (!isCurrentDevice(deviceId)) return;
+    const scopedDeviceId = String(deviceId).toLowerCase();
+    setSnapshot((current) => (
+      String(current.device?.id || '').toLowerCase() === scopedDeviceId
+        ? { ...current, readings: [] }
+        : current
+    ));
+    setRealtimeReadings((current) => current.filter(
+      (reading) => String(reading.device_id || '').toLowerCase() !== scopedDeviceId,
+    ));
+  }, [isCurrentDevice]);
+
+  const saveSensorCalibrationDraftSettings = useCallback(async (nextCalibration) => {
+    const deviceId = activeDeviceId;
+    if (!deviceId) throw new Error('Select an authorized device before saving calibration settings.');
+    const saved = await saveSensorCalibrationDraft(deviceId, nextCalibration);
+    if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
+      setSensorCalibration(saved);
+      setSensorCalibrationError('');
+    }
+    return saved;
+  }, [activeDeviceId]);
+
+  const saveSensorCalibrationSettings = useCallback(async (nextCalibration) => {
+    const deviceId = activeDeviceId;
+    if (!deviceId) throw new Error('Select an authorized device before saving calibration settings.');
+    const saved = await saveSensorCalibration(deviceId, nextCalibration);
+    if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
+      setSensorCalibration(saved);
+      setSensorCalibrationError('');
+    }
+    return saved;
+  }, [activeDeviceId]);
+
+  const clearSensorCalibrationSettings = useCallback(async () => {
+    const deviceId = activeDeviceId;
+    if (!deviceId) throw new Error('Select an authorized device before resetting calibration.');
+    const cleared = await resetSensorCalibration(deviceId);
+    if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
+      setSensorCalibration(cleared);
+      setSensorCalibrationError('');
+    }
+    return cleared;
+  }, [activeDeviceId]);
+
+  useEffect(() => {
+    const deviceId = activeDeviceId;
+    const requestId = calibrationRequestId.current + 1;
+    calibrationRequestId.current = requestId;
+    Promise.resolve().then(() => {
+      setSensorCalibration(createEmptySensorCalibration());
+      setSensorCalibrationError('');
+      setSensorCalibrationLoading(Boolean(deviceId));
+    });
+    if (!deviceId) return undefined;
+    let active = true;
+    void loadSensorCalibration(deviceId)
+      .then((calibration) => {
+        if (active
+            && mountedRef.current
+            && activeDeviceIdRef.current === deviceId
+            && calibrationRequestId.current === requestId) {
+          setSensorCalibration(calibration);
+        }
+      })
+      .catch((calibrationError) => {
+        if (active
+            && mountedRef.current
+            && activeDeviceIdRef.current === deviceId
+            && calibrationRequestId.current === requestId) {
+          setSensorCalibrationError(calibrationError?.message || 'Could not load sensor calibration settings.');
+        }
+      })
+      .finally(() => {
+        if (active
+            && mountedRef.current
+            && activeDeviceIdRef.current === deviceId
+            && calibrationRequestId.current === requestId) {
+          setSensorCalibrationLoading(false);
+        }
+      });
+    return () => { active = false; };
+  }, [activeDeviceId]);
 
   const syncOfflineData = useCallback(async ({ silent = false } = {}) => {
-    if (!isAdmin) return false;
-    if (!isBackendConfigured || syncInFlight.current) return false;
+    const deviceId = activeDeviceId;
+    if (!isOwner || !deviceId) return false;
+    if (!isBackendConfigured || syncInFlight.current || historyClearInProgress.current) return false;
     syncInFlight.current = true;
+    syncDeviceIdRef.current = deviceId;
     if (mountedRef.current) {
       setSyncStatus('syncing');
       if (!silent) setSyncError('');
@@ -279,11 +481,12 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     const failureMessages = [];
     try {
       const [readings, cycles] = await Promise.all([
-        getUnsyncedOfflineReadings(),
-        getUnsyncedOfflineCycles(),
+        getUnsyncedOfflineReadings(deviceId),
+        getUnsyncedOfflineCycles(deviceId),
       ]);
       unsyncedReadings = readings;
-      if (!readings.length && !cycles.length && !(await getUnsyncedOfflineAlerts()).length) {
+      if (!isCurrentDevice(deviceId)) return false;
+      if (!readings.length && !cycles.length && !(await getUnsyncedOfflineAlerts(deviceId)).length) {
         if (mountedRef.current) {
           setUnsyncedCount(0);
           setSyncStatus('idle');
@@ -295,7 +498,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       const reachable = await checkInternetReachable();
       if (!reachable) {
         failureMessages.push('Internet connection is not reachable yet.');
-        if (mountedRef.current) {
+        if (isCurrentDevice(deviceId)) {
           setSyncStatus('error');
           if (!silent) setSyncError(failureMessages[0]);
         }
@@ -305,9 +508,10 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       const confirmedReadingIds = new Set();
       for (let i = 0; i < unsyncedReadings.length; i += 50) {
         const batch = unsyncedReadings.slice(i, i + 50);
+        if (!isCurrentDevice(deviceId)) return false;
         let results;
         try {
-          ({ readings: results } = await syncOfflineBatch({ readings: batch }));
+          ({ readings: results } = await syncOfflineBatch({ deviceId, readings: batch }));
         } catch (error) {
           readingUploadFailed = true;
           failureMessages.push(error?.message || 'Reading synchronization failed.');
@@ -327,7 +531,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
           }
         });
         if (syncedIds.length) {
-          await markOfflineReadingsSynced(syncedIds);
+          await markOfflineReadingsSynced(deviceId, syncedIds);
         }
       }
 
@@ -337,6 +541,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         const lastId = unsyncedReadings[unsyncedReadings.length - 1].device_reading_id;
         try {
           await recordAlertEvent(
+            deviceId,
             'cloud_sync_successful',
             `cloud-sync-success:${firstId}:${lastId}`,
           );
@@ -347,8 +552,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
       for (let i = 0; i < cycles.length; i += 50) {
         const batch = cycles.slice(i, i + 50);
+        if (!isCurrentDevice(deviceId)) return false;
         try {
-          const { cycles: results } = await syncOfflineBatch({ cycles: batch });
+          const { cycles: results } = await syncOfflineBatch({ deviceId, cycles: batch });
           const acknowledged = [];
           batch.forEach((cycle, index) => {
             const result = results[index];
@@ -358,18 +564,19 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
               failureMessages.push(result?.reason || 'A queued filtration cycle was not confirmed by the server.');
             }
           });
-          if (acknowledged.length) await markOfflineCyclesSynced(acknowledged);
+          if (acknowledged.length) await markOfflineCyclesSynced(deviceId, acknowledged);
         } catch (error) {
           failureMessages.push(error?.message || 'Filtration-cycle synchronization failed.');
           break;
         }
       }
 
-      const unsyncedAlerts = await getUnsyncedOfflineAlerts();
+      const unsyncedAlerts = await getUnsyncedOfflineAlerts(deviceId);
       for (let i = 0; i < unsyncedAlerts.length; i += 50) {
         const batch = unsyncedAlerts.slice(i, i + 50);
+        if (!isCurrentDevice(deviceId)) return false;
         try {
-          const { alerts: results } = await syncOfflineBatch({ alerts: batch });
+          const { alerts: results } = await syncOfflineBatch({ deviceId, alerts: batch });
           const acknowledgedIds = [];
           batch.forEach((alert, index) => {
             const result = results[index];
@@ -379,7 +586,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
               failureMessages.push(result?.reason || 'A queued alert was not confirmed by the server.');
             }
           });
-          if (acknowledgedIds.length) await markOfflineAlertsSynced(acknowledgedIds);
+          if (acknowledgedIds.length) await markOfflineAlertsSynced(deviceId, acknowledgedIds);
         } catch (error) {
           failureMessages.push(error?.message || 'Alert synchronization failed.');
           break;
@@ -388,16 +595,17 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
       if (readingUploadFailed && unsyncedReadings.length) {
         try {
-          await recordCloudSyncFailure();
+          await recordCloudSyncFailure(deviceId);
         } catch (error) {
           failureMessages.push(`Could not save the cloud-sync failure alert: ${error?.message || 'storage error'}`);
         }
       }
 
       const counts = await reloadLocalCounts();
+      if (!isCurrentDevice(deviceId)) return false;
       if (counts.error) return false;
       if (counts.unsyncedTotal > 0) {
-        if (mountedRef.current) {
+        if (isCurrentDevice(deviceId)) {
           setSyncStatus('error');
           setSyncError(failureMessages[0] || `${counts.unsyncedTotal} record(s) remain pending confirmation.`);
         }
@@ -405,7 +613,8 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       }
 
       await refresh();
-      if (mountedRef.current) {
+      if (!isCurrentDevice(deviceId)) return false;
+      if (isCurrentDevice(deviceId)) {
         setSyncStatus('synced');
         setSyncError('');
         setLastCloudSyncAt(new Date());
@@ -415,21 +624,40 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       failureMessages.push(error?.message || 'Synchronization failed.');
       if (readingUploadFailed && unsyncedReadings.length) {
         try {
-          await recordCloudSyncFailure();
+          await recordCloudSyncFailure(deviceId);
         } catch (alertError) {
           failureMessages.push(`Could not save the cloud-sync failure alert: ${alertError?.message || 'storage error'}`);
         }
       }
-      if (mountedRef.current) {
+      if (isCurrentDevice(deviceId)) {
         setSyncStatus('error');
         setSyncError(failureMessages[0]);
       }
-      await reloadLocalCounts();
+      if (isCurrentDevice(deviceId)) await reloadLocalCounts();
       return false;
     } finally {
       syncInFlight.current = false;
+      syncIdleWaiters.current.splice(0).forEach((resolve) => resolve());
     }
-  }, [isAdmin, refresh, reloadLocalCounts]);
+  }, [activeDeviceId, isOwner, isCurrentDevice, refresh, reloadLocalCounts]);
+
+  const withOfflineSyncPaused = useCallback(async (deviceId, task) => {
+    if (!isOwner || !isCurrentDevice(deviceId)) {
+      throw new Error('Select an owned device before clearing sensor history.');
+    }
+    historyClearInProgress.current = true;
+    try {
+      if (syncInFlight.current) {
+        await new Promise((resolve) => syncIdleWaiters.current.push(resolve));
+      }
+      if (!isCurrentDevice(deviceId)) {
+        throw new Error('The selected device changed before history could be cleared.');
+      }
+      return await task();
+    } finally {
+      historyClearInProgress.current = false;
+    }
+  }, [isCurrentDevice, isOwner]);
 
   const cleanupBleSubscriptions = useCallback(async () => {
     const subT = turbiditySubRef.current;
@@ -457,10 +685,12 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     setBleLastReceivedAt(null);
     setBleHeartbeatAt(null);
     setDeviceLinkState(null);
+    setBleCycleState(null);
+    setCycleNotification(null);
   }, []);
 
   useEffect(() => {
-    if (wasAdminRef.current && !isAdmin) {
+    if (wasOwnerRef.current && !isOwner) {
       void clearBleAdminSession().catch(async () => {
         await disconnectDevice().catch(() => {});
         if (mountedRef.current) {
@@ -470,10 +700,12 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         }
       });
     }
-    wasAdminRef.current = isAdmin;
-  }, [isAdmin, resetLiveBleReadings]);
+    wasOwnerRef.current = isOwner;
+  }, [isOwner, resetLiveBleReadings]);
 
   const handleIncomingTurbidity = useCallback((rawMessage) => {
+    const deviceId = bleBoundDeviceIdRef.current;
+    if (!deviceId || deviceId !== activeDeviceIdRef.current) return;
     console.log(`[BLE] Decoded notification: ${rawMessage}`);
     const parsed = parseBleTurbidityPayload(rawMessage);
     if (!parsed || !mountedRef.current) return;
@@ -488,40 +720,45 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     setBleSensorFault(parsed.fault);
     console.log('[BLE] Monitor state updated successfully');
 
-    if (!parsed.valid) {
-      if (sensorAlertStateRef.current !== 'invalid') {
-        sensorAlertStateRef.current = 'invalid';
-        void recordAlertEvent('sensor_disconnected', `sensor-disconnected:${newOperationId()}`)
-          .then(() => reloadLocalCounts())
-          .catch((alertError) => console.warn('[Alerts] Could not save sensor alert:', alertError));
-      }
-      return;
+    const nextSensorAlertState = !parsed.valid
+      ? 'invalid'
+      : parsed.waterStatus === 'Uncalibrated' && normalizeNtuValue(parsed.ntuValue) === null
+        ? 'uncalibrated'
+        : 'valid';
+    const alertTransition = getSensorAlertTransition(sensorAlertStateRef.current, nextSensorAlertState);
+    sensorAlertStateRef.current = alertTransition.nextState;
+    if (alertTransition.recordDisconnected) {
+      void recordAlertEvent(deviceId, 'sensor_disconnected', `sensor-disconnected:${newOperationId()}`)
+        .then(() => reloadLocalCounts())
+        .catch((alertError) => console.warn('[Alerts] Could not save sensor alert:', alertError));
     }
-
-    if (parsed.waterStatus === 'Uncalibrated') {
-      if (sensorAlertStateRef.current !== 'uncalibrated') {
-        sensorAlertStateRef.current = 'uncalibrated';
-        void recordAlertEvent('sensor_uncalibrated', `sensor-uncalibrated:${newOperationId()}`)
-          .then(() => reloadLocalCounts())
-          .catch((alertError) => console.warn('[Alerts] Could not save calibration alert:', alertError));
-      }
-    } else {
-      sensorAlertStateRef.current = 'valid';
+    if (alertTransition.recordUncalibrated) {
+      void recordSensorUncalibratedAlert(deviceId, `sensor-uncalibrated:${newOperationId()}`)
+        .then(() => reloadLocalCounts())
+        .catch((alertError) => console.warn('[Alerts] Could not save calibration alert:', alertError));
     }
+    if (alertTransition.resolveUncalibrated) {
+      void resolveSensorUncalibratedAlerts(deviceId)
+        .then(() => reloadLocalCounts())
+        .catch((alertError) => console.warn('[Alerts] Could not resolve calibration alerts:', alertError));
+    }
+    if (!parsed.valid) return;
 
     const readingId = parsed.readingId || newOperationId();
     const row = {
       id: `ble:${readingId}`,
       device_reading_id: readingId,
-      device_id: aquasenseDeviceId || 'local-esp32',
+      device_id: deviceId,
       turbidity_value: parsed.adc,
+      sensor_voltage: parsed.sensorVoltage,
+      ntu_value: parsed.ntuValue,
       water_status: parsed.waterStatus,
       created_at: parsed.createdAt,
       data_source: 'physical_sensor',
       source_mode: 'ble_offline',
     };
 
-    setBleReadings((current) => mergeReading(current, row));
+    setBleReadings((current) => mergeSensorReadings(current, [row]));
 
     // Persist readings every 5 seconds (matching ESP32 queue cadence & sharing the same reading_id).
     const shouldPersist = parsed.persist || (now - lastSavedPersistMsRef.current >= 5000);
@@ -531,7 +768,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         if (!mountedRef.current) return;
         void reloadLocalCounts();
       }).catch((storageError) => {
-        if (mountedRef.current) {
+        if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
           setSyncStatus('error');
           setSyncError(`Could not save an offline sensor reading: ${storageError?.message || 'storage error'}`);
         }
@@ -542,7 +779,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         const alertRecord = {
           id: `ble-alert:${readingId}`,
           device_reading_id: readingId,
-          device_id: aquasenseDeviceId || 'local-esp32',
+          device_id: deviceId,
           message: parsed.waterStatus === 'Poor'
             ? 'Turbidity reached the poor water quality range. Check the water and filter.'
             : 'Turbidity reached the warning range. Monitor the filter and water quality.',
@@ -552,7 +789,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
           source_mode: 'ble_offline',
         };
         void saveOfflineAlert(alertRecord).then((alerts) => {
-          if (mountedRef.current) setOfflineAlerts(alerts);
+          if (mountedRef.current && activeDeviceIdRef.current === deviceId) setOfflineAlerts(alerts);
+        }).catch((storageError) => {
+          console.warn('[Alerts] Could not save offline sensor alert:', storageError);
         });
       }
       lastAlertStatusRef.current = parsed.waterStatus;
@@ -560,20 +799,24 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   }, [reloadLocalCounts]);
 
   const handleIncomingDeviceState = useCallback((rawMessage) => {
+    const deviceId = bleBoundDeviceIdRef.current;
+    if (!deviceId || deviceId !== activeDeviceIdRef.current) return;
     const parsed = parseBleDeviceState(rawMessage);
     if (parsed && mountedRef.current) {
       const now = Date.now();
       setNowMs(now);
       setBleHeartbeatAt(new Date(now));
-      setDeviceLinkState(parsed);
+      setDeviceLinkState({ ...parsed, device_id: deviceId });
     }
   }, []);
 
   const handleIncomingCycleState = useCallback((rawMessage) => {
+    const deviceId = bleBoundDeviceIdRef.current;
+    if (!deviceId || deviceId !== activeDeviceIdRef.current) return;
     const parsed = parseBleCyclePayload(rawMessage);
     if (!parsed || !mountedRef.current) return;
 
-    setBleCycleState(parsed);
+    setBleCycleState({ ...parsed, device_id: deviceId });
     const prevState = prevCycleStateRef.current;
     prevCycleStateRef.current = parsed.state;
 
@@ -581,6 +824,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       if (parsed.state === 'completed') {
         setCycleNotification({
           type: 'completed',
+          device_id: deviceId,
           cycleNumber: parsed.cycleNumber,
           initialAdc: parsed.initialAdc,
           finalAdc: parsed.finalAdc,
@@ -590,6 +834,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       } else if (parsed.state === 'in_progress') {
         setCycleNotification({
           type: 'started',
+          device_id: deviceId,
           cycleNumber: parsed.cycleNumber,
           initialAdc: parsed.initialAdc,
           timestamp: new Date().toISOString(),
@@ -598,6 +843,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       } else if (parsed.state === 'cancelled') {
         setCycleNotification({
           type: 'cancelled',
+          device_id: deviceId,
           cycleNumber: parsed.cycleNumber,
           timestamp: new Date().toISOString(),
           message: `Filtration cycle #${parsed.cycleNumber} cancelled.`,
@@ -607,7 +853,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
     if (parsed.mode === 'offline' && parsed.operationId && parsed.state !== 'idle') {
       void (async () => {
-        const currentCycles = await getOfflineCycles();
+        const currentCycles = await getOfflineCycles(deviceId);
         const existing = currentCycles.find((item) => (
           item.start_operation_id === parsed.operationId ||
           item.completion_operation_id === parsed.operationId ||
@@ -623,7 +869,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         if (parsed.state === 'in_progress' && !existing) {
           await upsertOfflineCycle({
             id: `offline-cycle-${parsed.operationId}`,
-            device_id: aquasenseDeviceId || 'local-esp32',
+            device_id: deviceId,
             cycle_number: parsed.cycleNumber || currentCycles.length + 1,
             start_operation_id: parsed.operationId,
             completion_operation_id: null,
@@ -640,6 +886,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         } else if (existing && parsed.state !== existing.status) {
           await upsertOfflineCycle({
             ...existing,
+            device_id: deviceId,
             status: parsed.state,
             completed_at: parsed.state === 'completed' ? (parsed.endedAt || new Date().toISOString()) : existing.completed_at,
             cancelled_at: parsed.state === 'cancelled' ? (parsed.endedAt || new Date().toISOString()) : existing.cancelled_at,
@@ -649,11 +896,15 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
             synced: false,
           });
         }
-      })();
+      })().catch((storageError) => {
+        console.warn('[Filtration] Could not save offline cycle state:', storageError);
+      });
     }
   }, []);
 
   const connectBle = useCallback(async () => {
+    const deviceId = activeDeviceId;
+    if (!deviceId) throw new Error('Select an authorized device before connecting over Bluetooth.');
     if (bleConnecting.current) return;
     if (isBleConnected() && turbiditySubRef.current) {
       setBleStatus('connected');
@@ -671,10 +922,21 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
     try {
       await connectDevice();
+      if (!bleAdapterSubRef.current) {
+        bleAdapterSubRef.current = subscribeBleAdapterState((state) => {
+          bleAdapterPoweredOnRef.current = state === 'PoweredOn';
+          bleAdapterStateHandlerRef.current?.(state);
+        });
+      }
       const chars = await getAvailableCharacteristics();
       if (!chars.includes(BLE_TURBIDITY.toLowerCase())) {
         throw new Error('ESP32 firmware does not expose BLE live turbidity monitoring. Flash the updated firmware.');
       }
+      await verifyBleDeviceIdentity(deviceId);
+      if (activeDeviceIdRef.current !== deviceId) {
+        throw new Error('The selected device changed while Bluetooth was connecting.');
+      }
+      bleBoundDeviceIdRef.current = deviceId;
 
       await cleanupBleSubscriptions();
 
@@ -714,9 +976,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         }
       }
 
-      if (isAdmin) {
+      if (isOwner) {
         try {
-          await authorizeBleAdminSession();
+          await authorizeBleAdminSession(deviceId);
           await writeBleCommand(`TIME|${Math.floor(Date.now() / 1000)}`);
         } catch (timeSyncError) {
           console.info('[BLE] Admin clock sync unavailable:', timeSyncError?.message || timeSyncError);
@@ -730,8 +992,11 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         setBleError('');
       }
     } catch (e) {
+      bleBoundDeviceIdRef.current = '';
       await cleanupBleSubscriptions();
-      if (mountedRef.current) {
+      await disconnectDevice().catch(() => {});
+      if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
+        bleErrorDeviceIdRef.current = deviceId;
         setBleStatus('error');
         setBleError(e?.message || 'Could not connect to ESP32-S3 via Bluetooth.');
       }
@@ -739,13 +1004,78 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     } finally {
       bleConnecting.current = false;
     }
-  }, [cleanupBleSubscriptions, clearReconnectTimer, handleIncomingCycleState, handleIncomingDeviceState, handleIncomingTurbidity, isAdmin]);
+  }, [activeDeviceId, cleanupBleSubscriptions, clearReconnectTimer, handleIncomingCycleState, handleIncomingDeviceState, handleIncomingTurbidity, isOwner]);
+
+  const scheduleBleReconnect = useCallback((reason = '') => {
+    if (!mountedRef.current) return;
+    const retryStatus = getBleReconnectStatus({
+      autoReconnect: bleAutoReconnectRef.current,
+      manualDisconnect: manualBleDisconnect.current,
+      adapterPoweredOn: bleAdapterPoweredOnRef.current,
+      attempts: reconnectAttemptsRef.current,
+    });
+    if (retryStatus !== 'reconnecting') {
+      clearReconnectTimer();
+      setBleStatus(retryStatus);
+      if (reason) setBleError(reason);
+      return;
+    }
+
+    if (reason) setBleError(reason);
+    if (reconnectTimerRef.current) {
+      setBleStatus('reconnecting');
+      return;
+    }
+
+    const attempt = reconnectAttemptsRef.current;
+    const delayMs = getBleReconnectDelay(attempt);
+    if (delayMs === null) {
+      setBleStatus('error');
+      return;
+    }
+    reconnectAttemptsRef.current += 1;
+    setBleStatus('reconnecting');
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null;
+      if (!mountedRef.current || manualBleDisconnect.current || !bleAutoReconnectRef.current) return;
+      void connectBle().catch(() => {
+        if (mountedRef.current && bleAutoReconnectRef.current && !manualBleDisconnect.current) {
+          scheduleBleReconnectRef.current?.();
+        }
+      });
+    }, delayMs);
+  }, [clearReconnectTimer, connectBle]);
+  useEffect(() => {
+    scheduleBleReconnectRef.current = () => scheduleBleReconnect();
+  }, [scheduleBleReconnect]);
+  useEffect(() => {
+    bleAdapterStateHandlerRef.current = (state) => {
+      if (state === 'PoweredOn') {
+        if (bleAutoReconnectRef.current && !manualBleDisconnect.current && !isBleConnected()) {
+          scheduleBleReconnect();
+        }
+        return;
+      }
+
+      bleAdapterPoweredOnRef.current = false;
+      clearReconnectTimer();
+      void cleanupBleSubscriptions();
+      setBleStatus('disconnected');
+      resetLiveBleReadings();
+      setBleError(state === 'Unauthorized'
+        ? 'Bluetooth permission is unavailable. Re-enable Nearby devices permission in Android Settings.'
+        : state === 'Unsupported'
+          ? 'This device does not support Bluetooth Low Energy.'
+          : 'Bluetooth is turned off. Enable Bluetooth on your phone to reconnect.');
+    };
+  }, [clearReconnectTimer, cleanupBleSubscriptions, resetLiveBleReadings, scheduleBleReconnect]);
 
   const disconnectBle = useCallback(async () => {
     manualBleDisconnect.current = true;
     bleAutoReconnectRef.current = false;
     reconnectAttemptsRef.current = 0;
     clearReconnectTimer();
+    bleBoundDeviceIdRef.current = '';
     await cleanupBleSubscriptions();
     await disconnectDevice().catch(() => {});
     if (mountedRef.current) {
@@ -756,57 +1086,116 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   }, [cleanupBleSubscriptions, clearReconnectTimer, resetLiveBleReadings]);
 
   const markLocalAlertRead = useCallback(async (alertId) => {
-    const next = await markOfflineAlertRead(alertId);
-    if (mountedRef.current) setOfflineAlerts(next);
-  }, []);
+    if (!activeDeviceId) return;
+    const next = await markOfflineAlertRead(activeDeviceId, alertId);
+    if (mountedRef.current && activeDeviceIdRef.current === activeDeviceId) setOfflineAlerts(next);
+  }, [activeDeviceId]);
 
   const markAllLocalAlertsRead = useCallback(async () => {
-    const next = await markAllOfflineAlertsRead();
-    if (mountedRef.current) setOfflineAlerts(next);
-  }, []);
+    if (!activeDeviceId) return;
+    const next = await markAllOfflineAlertsRead(activeDeviceId);
+    if (mountedRef.current && activeDeviceIdRef.current === activeDeviceId) setOfflineAlerts(next);
+  }, [activeDeviceId]);
 
   const clearLocalAlert = useCallback(async (alertId) => {
-    const next = await clearOfflineAlert(alertId);
-    if (mountedRef.current) setOfflineAlerts(next);
-  }, []);
+    if (!activeDeviceId) return;
+    const next = await clearOfflineAlert(activeDeviceId, alertId);
+    if (mountedRef.current && activeDeviceIdRef.current === activeDeviceId) setOfflineAlerts(next);
+  }, [activeDeviceId]);
 
   const dismissBleSuggestion = useCallback(() => setSuggestionDismissed(true), []);
   const clearCycleNotification = useCallback(() => setCycleNotification(null), []);
 
-  // Load initial local offline storage on mount and clean up BLE on unmount.
+  // Disconnect the previous physical device and load only the newly selected device's cache.
   useEffect(() => {
-    mountedRef.current = true;
-    const timer = setTimeout(() => { void reloadLocalCounts(); }, 0);
-    return () => {
-      clearTimeout(timer);
-      mountedRef.current = false;
-      bleAutoReconnectRef.current = false;
-      clearReconnectTimer();
-      void cleanupBleSubscriptions();
-      void disconnectDevice().catch(() => {});
-    };
-  }, [cleanupBleSubscriptions, clearReconnectTimer, reloadLocalCounts]);
+    const deviceId = activeDeviceId;
+    requestEpoch.current.invalidate();
+    bleBoundDeviceIdRef.current = '';
+    syncDeviceIdRef.current = deviceId;
+    previousDeviceOnlineRef.current = null;
+    prevCycleStateRef.current = null;
+    lastAlertStatusRef.current = null;
+    sensorAlertStateRef.current = null;
+    bleAutoReconnectRef.current = false;
+    manualBleDisconnect.current = true;
+    reconnectAttemptsRef.current = 0;
+    clearReconnectTimer();
+    void cleanupBleSubscriptions();
+    void disconnectDevice().catch(() => {});
 
-  useEffect(() => {
+    Promise.resolve().then(() => {
+      setSnapshot({ device: null, readings: [] });
+      errorDeviceIdRef.current = deviceId;
+      lastSyncedDeviceIdRef.current = deviceId;
+      bleErrorDeviceIdRef.current = deviceId;
+      setError(deviceSelectionError || '');
+      setLastSyncedAt(null);
+      backendDeviceIdRef.current = deviceId;
+      loadingDeviceIdRef.current = deviceId;
+      countDeviceIdRef.current = deviceId;
+      setBackendStatus(!isBackendConfigured ? 'unconfigured' : deviceId ? 'connecting' : 'unselected');
+      setLoading(Boolean(deviceId || deviceLoading));
+      setBleStatus('disconnected');
+      setBleError('');
+      resetLiveBleReadings();
+      setOfflineReadings([]);
+      setOfflineAlerts([]);
+      setUnsyncedCount(0);
+      setSyncStatus('idle');
+      setSyncError('');
+      setLastCloudSyncAt(null);
+      setDeviceStatusReady(false);
+      previousDeviceOnlineRef.current = null;
+      void reloadLocalCounts();
+    });
+
+    if (!deviceId) return undefined;
     let active = true;
-    void getLastKnownDeviceOnline()
+    void getLastKnownDeviceOnline(deviceId)
       .then((previous) => {
-        if (!active) return;
+        if (!active || activeDeviceIdRef.current !== deviceId) return;
         previousDeviceOnlineRef.current = previous;
         setDeviceStatusReady(true);
       })
       .catch((storageError) => {
         console.warn('[Alerts] Could not restore device status:', storageError);
-        if (active) setDeviceStatusReady(true);
+        if (active && activeDeviceIdRef.current === deviceId) setDeviceStatusReady(true);
       });
     return () => { active = false; };
-  }, []);
+  }, [
+    activeDeviceId,
+    deviceLoading,
+    deviceSelectionError,
+    clearReconnectTimer,
+    cleanupBleSubscriptions,
+    reloadLocalCounts,
+    resetLiveBleReadings,
+  ]);
+
+  // Clean up BLE and asynchronous work when the provider unmounts.
+  useEffect(() => {
+    mountedRef.current = true;
+    const epoch = requestEpoch.current;
+    return () => {
+      mountedRef.current = false;
+      epoch.invalidate();
+      bleAutoReconnectRef.current = false;
+      bleBoundDeviceIdRef.current = '';
+      clearReconnectTimer();
+      void cleanupBleSubscriptions();
+      bleAdapterSubRef.current?.remove();
+      bleAdapterSubRef.current = null;
+      bleAdapterPoweredOnRef.current = false;
+      void disconnectDevice().catch(() => {});
+    };
+  }, [cleanupBleSubscriptions, clearReconnectTimer]);
 
   // Listen for unexpected BLE disconnections and schedule bounded auto-reconnection.
   useEffect(() => {
     return subscribeBleDisconnect((_deviceId, interrupted, disconnectErr) => {
       void cleanupBleSubscriptions();
       if (!mountedRef.current) return;
+      bleBoundDeviceIdRef.current = '';
       if (manualBleDisconnect.current) {
         setBleStatus('disconnected');
         resetLiveBleReadings();
@@ -814,26 +1203,14 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         return;
       }
 
-      setBleStatus('disconnected');
       resetLiveBleReadings();
-      setBleError(
+      scheduleBleReconnect(
         interrupted
           ? (disconnectErr?.message || 'Bluetooth connection to ESP32-S3 was lost. Reconnecting…')
           : 'ESP32-S3 Bluetooth disconnected.'
       );
-
-      if (bleAutoReconnectRef.current && reconnectAttemptsRef.current < 5 && !reconnectTimerRef.current) {
-        const attempt = reconnectAttemptsRef.current;
-        const backoffMs = Math.min(15000, 2000 * (2 ** attempt));
-        reconnectAttemptsRef.current += 1;
-        reconnectTimerRef.current = setTimeout(() => {
-          reconnectTimerRef.current = null;
-          if (!mountedRef.current || manualBleDisconnect.current || !bleAutoReconnectRef.current) return;
-          void connectBle().catch(() => {});
-        }, backoffMs);
-      }
     });
-  }, [cleanupBleSubscriptions, connectBle, resetLiveBleReadings]);
+  }, [cleanupBleSubscriptions, resetLiveBleReadings, scheduleBleReconnect]);
 
   // Refresh the ESP32's Wi-Fi/MQTT state without changing the existing sensor payload.
   useEffect(() => {
@@ -841,22 +1218,27 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     const timer = setInterval(() => {
       if (isBleConnected()) {
         void writeBleCommand('PING').catch(() => {});
+      } else {
+        bleBoundDeviceIdRef.current = '';
+        void cleanupBleSubscriptions();
+        resetLiveBleReadings();
+        scheduleBleReconnect('Bluetooth connection to ESP32-S3 was lost. Reconnecting…');
       }
     }, 15000);
     return () => clearInterval(timer);
-  }, [bleStatus]);
+  }, [bleStatus, cleanupBleSubscriptions, resetLiveBleReadings, scheduleBleReconnect]);
 
   // Periodic clock tick for freshness calculations + automatic sync checks when unsynced records exist.
   useEffect(() => {
     const intervalMs = bleStatus === 'connected' ? 4000 : 15000;
     const timer = setInterval(() => {
       setNowMs(Date.now());
-      if (isAdmin && unsyncedCount > 0 && isBackendConfigured) {
+      if (isOwner && unsyncedCount > 0 && isBackendConfigured) {
         void syncOfflineData({ silent: true });
       }
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [bleStatus, isAdmin, syncOfflineData, unsyncedCount]);
+  }, [bleStatus, isOwner, syncOfflineData, unsyncedCount]);
 
   // Reconcile BLE & sync when app returns to foreground.
   useEffect(() => {
@@ -865,47 +1247,72 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         setNowMs(Date.now());
         if (bleStatus === 'connected' && !isBleConnected()) {
           void cleanupBleSubscriptions();
-          setBleStatus('disconnected');
-          setDeviceLinkState(null);
-          setBleError('Bluetooth connection was closed while the app was in the background.');
+          bleBoundDeviceIdRef.current = '';
+          resetLiveBleReadings();
+          scheduleBleReconnect('Bluetooth connection was closed while the app was in the background.');
         }
         void refresh();
-        if (isAdmin && unsyncedCount > 0) {
+        if (isOwner && unsyncedCount > 0) {
           void syncOfflineData({ silent: true });
         }
       }
     });
     return () => sub.remove();
-  }, [bleStatus, cleanupBleSubscriptions, isAdmin, refresh, syncOfflineData, unsyncedCount]);
+  }, [bleStatus, cleanupBleSubscriptions, isOwner, refresh, resetLiveBleReadings, scheduleBleReconnect, syncOfflineData, unsyncedCount]);
 
   // Existing Supabase polling + realtime subscription.
   useEffect(() => {
     let active = true;
     const initial = setTimeout(() => { void refresh(); }, 0);
     const timer = setInterval(() => { void refresh(); }, refreshMs);
+    if (!activeDeviceId || !supabase) {
+      return () => {
+        active = false;
+        clearTimeout(initial);
+        clearInterval(timer);
+      };
+    }
 
-    const channel = supabase?.channel(`sensor-readings-${aquasenseDeviceId}`)
+    const channel = supabase.channel(`sensor-readings-${activeDeviceId}`)
       .on('postgres_changes', {
         event: 'INSERT',
         schema: 'public',
         table: 'sensor_readings',
-        filter: `device_id=eq.${aquasenseDeviceId}`,
+        filter: `device_id=eq.${activeDeviceId}`,
       }, ({ new: row }) => {
-        if (!active || !row || row.data_source !== 'physical_sensor') return;
+        if (!active
+            || activeDeviceIdRef.current !== activeDeviceId
+            || !row
+            || String(row.device_id).toLowerCase() !== activeDeviceId
+            || row.data_source !== 'physical_sensor') return;
 
-        setSnapshot((current) => ({
-          ...current,
-          readings: mergeReading(current.readings, row),
-        }));
+        setRealtimeReadings((current) => mergeSensorReadings(current, [row]));
+        void cacheCloudReadings(activeDeviceId, [row])
+          .then(() => {
+            if (mountedRef.current && activeDeviceIdRef.current === activeDeviceId) {
+              void reloadLocalCounts();
+            }
+          })
+          .catch((cacheError) => {
+            if (mountedRef.current && activeDeviceIdRef.current === activeDeviceId) {
+              setSyncStatus('error');
+              setSyncError(`Could not cache a cloud sensor reading: ${cacheError?.message || 'storage error'}`);
+            }
+          });
 
         setLastSyncedAt(new Date());
-        setBackendStatus('connected');
+        lastSyncedDeviceIdRef.current = activeDeviceId;
+        setScopedBackendStatus(activeDeviceId, 'connected');
       })
       .subscribe((status) => {
         if (!active) return;
-        if (status === 'SUBSCRIBED') setBackendStatus('connected');
-        else if (status === 'CLOSED') setBackendStatus('disconnected');
-        else setBackendStatus((current) => (current === 'connected' ? 'reconnecting' : 'connecting'));
+        if (status === 'SUBSCRIBED') setScopedBackendStatus(activeDeviceId, 'connected');
+        else if (status === 'CLOSED') setScopedBackendStatus(activeDeviceId, 'disconnected');
+        else {
+          setScopedBackendStatus(activeDeviceId, (current) => (
+            current === 'connected' ? 'reconnecting' : 'connecting'
+          ));
+        }
       });
 
     return () => {
@@ -914,29 +1321,81 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       clearInterval(timer);
       if (channel) void supabase.removeChannel(channel);
     };
-  }, [refresh, refreshMs]);
+  }, [activeDeviceId, refresh, refreshMs, reloadLocalCounts, setScopedBackendStatus]);
+
+  const scopedSnapshot = useMemo(
+    () => {
+      const snapshotMatchesDevice = String(snapshot.device?.id || '').toLowerCase() === activeDeviceId;
+      const assignedDeviceMatches = String(activeDevice?.id || '').toLowerCase() === activeDeviceId;
+      if (!snapshotMatchesDevice && !assignedDeviceMatches) {
+        return { device: null, readings: [] };
+      }
+
+      return {
+        ...snapshot,
+        device: snapshotMatchesDevice ? snapshot.device : activeDevice,
+        readings: mergeSensorReadings(
+          snapshotMatchesDevice ? filterDeviceRecords(snapshot.readings, activeDeviceId) : [],
+          filterDeviceRecords(realtimeReadings, activeDeviceId),
+        ),
+      };
+    },
+    [activeDevice, activeDeviceId, realtimeReadings, snapshot],
+  );
+  const scopedBleReadings = filterDeviceRecords(bleReadings, activeDeviceId);
+  const scopedOfflineReadings = filterDeviceRecords(offlineReadings, activeDeviceId);
+  const scopedOfflineAlerts = filterDeviceRecords(offlineAlerts, activeDeviceId);
+  const scopedBleCycleState = bleCycleState?.device_id === activeDeviceId ? bleCycleState : null;
+  const scopedCycleNotification = cycleNotification?.device_id === activeDeviceId ? cycleNotification : null;
+  const bleActiveForDevice = Boolean(
+    activeDeviceId
+    && bleStatus === 'connected'
+  );
+  const effectiveBackendStatus = !isBackendConfigured
+    ? 'unconfigured'
+    : activeDeviceId ? backendStatus : 'unselected';
+  const visibleLoading = deviceLoading || Boolean(activeDeviceId && loading);
+  const visibleError = deviceSelectionError || error;
+  const visibleSyncStatus = activeDeviceId ? syncStatus : 'idle';
+  const visibleSyncError = activeDeviceId ? syncError : '';
+  const visibleUnsyncedCount = activeDeviceId ? unsyncedCount : 0;
+  const visibleLastCloudSyncAt = activeDeviceId ? lastCloudSyncAt : null;
+  const visibleLastSyncedAt = activeDeviceId ? lastSyncedAt : null;
+  const visibleBleError = activeDeviceId ? bleError : '';
 
   // Trigger sync as soon as Supabase transitions to connected and there are unsynced offline records.
   useEffect(() => {
-    if (!isAdmin || backendStatus !== 'connected' || unsyncedCount <= 0) return undefined;
+    if (!isOwner || effectiveBackendStatus !== 'connected' || visibleUnsyncedCount <= 0) return undefined;
     const timer = setTimeout(() => { void syncOfflineData({ silent: true }); }, 0);
     return () => clearTimeout(timer);
-  }, [backendStatus, isAdmin, syncOfflineData, unsyncedCount]);
+  }, [effectiveBackendStatus, isOwner, syncOfflineData, visibleUnsyncedCount]);
 
-  const cloudLatest = snapshot.readings[0] || null;
+  const cloudLatest = scopedSnapshot.readings[0] || null;
   const cloudActivity = useMemo(
-    () => getDeviceActivity(snapshot.device, cloudLatest, nowMs),
-    [snapshot.device, cloudLatest, nowMs],
+    () => getDeviceActivity(scopedSnapshot.device, cloudLatest, nowMs),
+    [scopedSnapshot.device, cloudLatest, nowMs],
   );
-  const wifiOnline = backendStatus === 'connected' && cloudActivity.isOnline;
+  const wifiOnline = effectiveBackendStatus === 'connected' && cloudActivity.isOnline;
 
   const connectionMode = useMemo(() => {
-    if (bleStatus === 'connected') return 'bluetooth_offline';
-    if (backendStatus === 'connected') return 'wifi_online';
+    if (bleActiveForDevice) return 'bluetooth_offline';
+    if (effectiveBackendStatus === 'connected') return 'wifi_online';
     return 'disconnected';
-  }, [backendStatus, bleStatus]);
+  }, [effectiveBackendStatus, bleActiveForDevice]);
 
-  const activeReadings = connectionMode === 'bluetooth_offline' ? bleReadings : snapshot.readings;
+  const cachedAndSnapshotReadings = useMemo(
+    () => mergeSensorReadings(scopedOfflineReadings, scopedSnapshot.readings),
+    [scopedOfflineReadings, scopedSnapshot.readings],
+  );
+  const cachedAndBleReadings = useMemo(
+    () => mergeSensorReadings(scopedOfflineReadings, scopedBleReadings),
+    [scopedOfflineReadings, scopedBleReadings],
+  );
+  const activeReadings = connectionMode === 'bluetooth_offline'
+    ? cachedAndBleReadings
+    : offlineModeEnabled || effectiveBackendStatus !== 'connected'
+      ? cachedAndSnapshotReadings
+      : scopedSnapshot.readings;
   const activeLatest = activeReadings[0] || null;
   const activeActivity = useMemo(() => {
     if (connectionMode === 'bluetooth_offline') {
@@ -947,25 +1406,25 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     return cloudActivity;
   }, [bleHeartbeatAt, bleLastReceivedAt, bleStatus, cloudActivity, connectionMode, nowMs]);
 
-  const deviceOnlineKnown = (bleStatus === 'connected' && Boolean(bleHeartbeatAt))
-    || (backendStatus === 'connected' && Boolean(snapshot.device?.last_seen));
-  const deviceIsOnline = activeActivity.isOnline || cloudActivity.isOnline;
+  const deviceOnlineKnown = (bleActiveForDevice && Boolean(bleHeartbeatAt))
+    || (effectiveBackendStatus === 'connected' && Boolean(scopedSnapshot.device?.last_seen));
+  const deviceIsOnline = Boolean(activeDeviceId && (activeActivity.isOnline || cloudActivity.isOnline));
 
   useEffect(() => {
-    if (!deviceOnlineKnown || !deviceStatusReady) return;
+    if (!activeDeviceId || !deviceOnlineKnown || !deviceStatusReady) return;
     const previous = previousDeviceOnlineRef.current;
     if (previous !== null && previous !== deviceIsOnline) {
       const eventType = deviceIsOnline ? 'device_online' : 'device_offline';
-      void recordAlertEvent(eventType, `device-${deviceIsOnline ? 'online' : 'offline'}:${newOperationId()}`)
+      void recordAlertEvent(activeDeviceId, eventType, `device-${deviceIsOnline ? 'online' : 'offline'}:${newOperationId()}`)
         .then(() => reloadLocalCounts())
         .catch((alertError) => console.warn('[Alerts] Could not save device status alert:', alertError));
     }
     previousDeviceOnlineRef.current = deviceIsOnline;
-    void saveLastKnownDeviceOnline(deviceIsOnline)
+    void saveLastKnownDeviceOnline(activeDeviceId, deviceIsOnline)
       .catch((storageError) => console.warn('[Alerts] Could not save device status:', storageError));
-  }, [deviceIsOnline, deviceOnlineKnown, deviceStatusReady, reloadLocalCounts]);
+  }, [activeDeviceId, deviceIsOnline, deviceOnlineKnown, deviceStatusReady, reloadLocalCounts]);
 
-  const deviceConnectionStatus = bleStatus === 'connected'
+  const deviceConnectionStatus = bleActiveForDevice
     ? 'ble_connected'
     : wifiOnline
       ? 'cloud_online'
@@ -973,41 +1432,62 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
   const sensorStatus = connectionMode === 'bluetooth_offline'
     ? (bleSensorValid
-        ? (activeLatest?.water_status === 'Uncalibrated' ? 'uncalibrated' : 'valid')
+        ? (activeLatest?.water_status === 'Uncalibrated'
+          && normalizeNtuValue(activeLatest?.ntu_value) === null ? 'uncalibrated' : 'valid')
         : (bleSensorFault ? bleSensorFault.toLowerCase().replace(/\s+/g, '_') : 'invalid'))
     : (activeLatest
-        ? (activeLatest.water_status === 'Uncalibrated' ? 'uncalibrated' : 'valid')
+        ? (activeLatest.water_status === 'Uncalibrated'
+          && normalizeNtuValue(activeLatest.ntu_value) === null ? 'uncalibrated' : 'valid')
         : 'waiting');
 
   useEffect(() => {
-    if (connectionMode === 'bluetooth_offline') return;
-    const uncalibrated = activeLatest?.water_status === 'Uncalibrated';
-    if (uncalibrated && !cloudCalibrationAlertedRef.current) {
-      cloudCalibrationAlertedRef.current = true;
-      const readingKeyValue = activeLatest?.id ?? activeLatest?.created_at ?? newOperationId();
-      void recordAlertEvent('sensor_uncalibrated', `sensor-uncalibrated:${readingKeyValue}`)
+    if (connectionMode !== 'wifi_online' || !activeDeviceId || !activeLatest) return;
+    const uncalibrated = activeLatest?.water_status === 'Uncalibrated'
+      && normalizeNtuValue(activeLatest?.ntu_value) === null;
+    const nextSensorAlertState = uncalibrated ? 'uncalibrated' : 'valid';
+    const alertTransition = getSensorAlertTransition(sensorAlertStateRef.current, nextSensorAlertState);
+    sensorAlertStateRef.current = alertTransition.nextState;
+    if (alertTransition.recordUncalibrated) {
+      void recordSensorUncalibratedAlert(activeDeviceId, `sensor-uncalibrated:${newOperationId()}`)
         .then(() => reloadLocalCounts())
         .catch((alertError) => console.warn('[Alerts] Could not save calibration alert:', alertError));
-    } else if (!uncalibrated && activeLatest) {
-      cloudCalibrationAlertedRef.current = false;
     }
-  }, [activeLatest, connectionMode, reloadLocalCounts]);
+    if (alertTransition.resolveUncalibrated) {
+      void resolveSensorUncalibratedAlerts(activeDeviceId, { syncCloud: true, isOwner })
+        .then(() => reloadLocalCounts())
+        .catch((alertError) => console.warn('[Alerts] Could not resolve calibration alerts:', alertError));
+    }
+  }, [activeDeviceId, activeLatest, connectionMode, isOwner, reloadLocalCounts]);
 
-  const cloudConnectionStatus = syncStatus === 'syncing' ? 'synchronizing' : backendStatus;
+  const cloudConnectionStatus = visibleSyncStatus === 'syncing'
+    ? 'synchronizing'
+    : effectiveBackendStatus;
 
-  const suggestBluetooth = !loading
+  const suggestBluetooth = Boolean(activeDeviceId)
+    && !visibleLoading
     && bleStatus === 'disconnected'
     && !suggestionDismissed
-    && (backendStatus === 'disconnected' || !cloudActivity.isOnline);
+    && (effectiveBackendStatus === 'disconnected' || !cloudActivity.isOnline);
 
   const value = useMemo(() => ({
-    ...snapshot,
-    isAdmin,
-    loading,
-    error,
+    ...scopedSnapshot,
+    activeDeviceId,
+    isOwner,
+    offlineModeEnabled,
+    offlineModeLoading,
+    sensorCalibration,
+    sensorCalibrationLoading,
+    sensorCalibrationError,
+    saveSensorCalibrationDraftSettings,
+    saveSensorCalibrationSettings,
+    clearSensorCalibrationSettings,
+    loading: visibleLoading,
+    error: visibleError,
     refresh,
-    lastSyncedAt,
-    backendStatus,
+    clearLiveSensorReadings,
+    withOfflineSyncPaused,
+    lastSyncedAt: visibleLastSyncedAt,
+    backendStatus: effectiveBackendStatus,
     // Connection state management
     connectionMode,
     deviceConnectionStatus,
@@ -1018,42 +1498,44 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     activeLatest,
     activeActivity,
     // BLE Offline state & actions
-    bleStatus,
-    bleError,
-    deviceLinkState,
-    bleReadings,
-    bleSensorValid,
-    bleSensorFault,
-    bleLastReceivedAt,
-    bleHeartbeatAt,
-    bleCycleState,
-    cycleNotification,
+    bleStatus: bleActiveForDevice ? bleStatus : 'disconnected',
+    bleError: visibleBleError,
+    deviceLinkState: deviceLinkState?.device_id === activeDeviceId ? deviceLinkState : null,
+    bleReadings: scopedBleReadings,
+    bleSensorValid: bleActiveForDevice && bleSensorValid,
+    bleSensorFault: bleActiveForDevice ? bleSensorFault : '',
+    bleLastReceivedAt: bleActiveForDevice ? bleLastReceivedAt : null,
+    bleHeartbeatAt: bleActiveForDevice ? bleHeartbeatAt : null,
+    bleCycleState: scopedBleCycleState,
+    cycleNotification: scopedCycleNotification,
     clearCycleNotification,
     connectBle,
     disconnectBle,
     suggestBluetooth,
     dismissBleSuggestion,
     // Offline history & synchronization
-    offlineReadings,
-    offlineAlerts,
+    offlineReadings: scopedOfflineReadings,
+    offlineAlerts: scopedOfflineAlerts,
     markLocalAlertRead,
     markAllLocalAlertsRead,
     clearLocalAlert,
-    unsyncedCount,
-    syncStatus,
-    syncError,
-    lastCloudSyncAt,
+    unsyncedCount: visibleUnsyncedCount,
+    syncStatus: visibleSyncStatus,
+    syncError: visibleSyncError,
+    lastCloudSyncAt: visibleLastCloudSyncAt,
     syncOfflineData,
   }), [
-    snapshot, isAdmin, loading, error, refresh, lastSyncedAt, backendStatus,
-    connectionMode, deviceConnectionStatus, sensorStatus, cloudConnectionStatus,
+    scopedSnapshot, activeDeviceId, isOwner, offlineModeEnabled, offlineModeLoading, sensorCalibration, sensorCalibrationLoading,
+    sensorCalibrationError, saveSensorCalibrationDraftSettings, saveSensorCalibrationSettings,
+    clearSensorCalibrationSettings, visibleLoading, visibleError, refresh, clearLiveSensorReadings, withOfflineSyncPaused, visibleLastSyncedAt,
+    connectionMode, deviceConnectionStatus, sensorStatus, cloudConnectionStatus, effectiveBackendStatus,
     wifiOnline, activeReadings, activeLatest, activeActivity,
-    bleStatus, bleError, deviceLinkState, bleReadings, bleSensorValid, bleSensorFault,
-    bleLastReceivedAt, bleHeartbeatAt, bleCycleState, cycleNotification, clearCycleNotification,
+    bleStatus, bleActiveForDevice, visibleBleError, deviceLinkState, scopedBleReadings, bleSensorValid, bleSensorFault,
+    bleLastReceivedAt, bleHeartbeatAt, scopedBleCycleState, scopedCycleNotification, clearCycleNotification,
     connectBle, disconnectBle, suggestBluetooth, dismissBleSuggestion,
-    offlineReadings, offlineAlerts, markLocalAlertRead,
+    scopedOfflineReadings, scopedOfflineAlerts, markLocalAlertRead,
     markAllLocalAlertsRead, clearLocalAlert,
-    unsyncedCount, syncStatus, syncError, lastCloudSyncAt, syncOfflineData,
+    visibleUnsyncedCount, visibleSyncStatus, visibleSyncError, visibleLastCloudSyncAt, syncOfflineData,
   ]);
 
   return (

@@ -246,7 +246,4 @@ $$;
 
 revoke all on function public.sync_offline_sensor_readings(uuid, jsonb) from public, anon, authenticated;
 revoke all on function public.sync_offline_filtration_cycles(uuid, jsonb) from public, anon, authenticated;
-grant execute on function public.sync_offline_sensor_readings(uuid, jsonb) to anon;
-grant execute on function public.sync_offline_filtration_cycles(uuid, jsonb) to anon;
-
 commit;

@@ -1,6 +1,20 @@
 import { requireNativeModule } from 'expo-modules-core';
 import * as SecureStore from 'expo-secure-store';
-import { aquasenseDeviceId, supabase } from './supabase';
+import { supabase } from './supabase';
+import { requireDeviceId } from './deviceScope';
+
+const ADMIN_CERT_ERROR_MESSAGES = {
+  ADMIN_KEY_MISMATCH: 'This device is registered with a different Owner authorization key. Ask the device owner to re-enroll this app.',
+  ADMIN_KEY_REVOKED: "This app's device authorization key has been revoked. The Owner must re-enroll it.",
+  ADMIN_SIGNING_KEY_MISSING: 'Device authorization is not configured on the server.',
+  ADMIN_SIGNING_KEY_INVALID: 'The device authorization signing key is not configured correctly on the server.',
+  ADMIN_POLICY_UNAVAILABLE: 'Device authorization is temporarily unavailable. Try again shortly.',
+  ADMIN_ACCESS_REQUIRED: 'Owner access is required for BLE authorization.',
+  DEVICE_INACTIVE: 'This device is inactive.',
+  DEVICE_ACCESS_REQUIRED: 'Device access is required.',
+  ADMIN_CERTIFICATE_ISSUE_FAILED: 'Device authorization could not be issued. Try again.',
+  CONFIGURATION_MISSING: 'Device authorization is not configured on the server.',
+};
 
 let cryptoModule;
 
@@ -87,42 +101,44 @@ async function clearCachedCertificate(deviceId, userId, key) {
   await SecureStore.deleteItemAsync(`aquasense.admin.ble.active.${deviceId}`);
 }
 
-export async function clearCachedAdminAuthorization(userId) {
-  if (!aquasenseDeviceId || typeof userId !== 'string' || !userId) return;
+export async function clearCachedAdminAuthorization(userId, deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (typeof userId !== 'string' || !userId) return;
   await clearCachedCertificate(
-    aquasenseDeviceId,
+    scopedDeviceId,
     userId,
-    cacheKey(aquasenseDeviceId, userId),
+    cacheKey(scopedDeviceId, userId),
   );
 }
 
-export async function clearCurrentCachedAdminAuthorization() {
+export async function clearCurrentCachedAdminAuthorization(deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
   let userId = '';
   try {
-    userId = await getOwnerIdentity();
+    userId = await getOwnerIdentity(scopedDeviceId);
   } catch (error) {
-    const stored = await SecureStore.getItemAsync(`aquasense.admin.ble.active.${aquasenseDeviceId}`);
+    const stored = await SecureStore.getItemAsync(`aquasense.admin.ble.active.${scopedDeviceId}`);
     if (!stored) throw error;
     const record = JSON.parse(stored);
     if (typeof record.user_id !== 'string') throw error;
     userId = record.user_id;
   }
-  await clearCachedAdminAuthorization(userId);
+  await clearCachedAdminAuthorization(userId, scopedDeviceId);
 }
 
-export async function hasCachedAdminCertificate(userId) {
-  if (!aquasenseDeviceId || typeof userId !== 'string' || !userId) return false;
-  const key = cacheKey(aquasenseDeviceId, userId);
+export async function hasCachedAdminCertificate(userId, deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (typeof userId !== 'string' || !userId) return false;
+  const key = cacheKey(scopedDeviceId, userId);
   const cached = parseCachedCertificate(await SecureStore.getItemAsync(key), userId);
   return Boolean(cached);
 }
 
-export async function verifyDeviceAccess() {
-  if (!supabase || !aquasenseDeviceId) {
-    throw new Error('Supabase and the AquaSense device ID are required to verify device access.');
-  }
+export async function verifyDeviceAccess(deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured to verify device access.');
   const { data, error } = await supabase.functions.invoke('authorize-ble-admin', {
-    body: { operation: 'check_access', device_id: aquasenseDeviceId },
+    body: { operation: 'check_access', device_id: scopedDeviceId },
   });
   if (error) {
     let serverMessage = '';
@@ -137,30 +153,69 @@ export async function verifyDeviceAccess() {
     verificationError.status = Number(error.context?.status) || 0;
     throw verificationError;
   }
-  if (!['owner', 'admin', 'viewer'].includes(data?.role)
-      || data?.authorized !== (data.role === 'owner' || data.role === 'admin')
-      || String(data?.device_id).toLowerCase() !== aquasenseDeviceId.toLowerCase()) {
-    throw new Error('The server returned an invalid device-access assignment.');
+  if (data?.owned !== true
+      || String(data?.device_id).toLowerCase() !== scopedDeviceId) {
+    throw new Error('The server did not confirm device ownership.');
   }
-  return data.role;
+  return true;
 }
 
-export async function verifyAdminDeviceAccess() {
-  const role = await verifyDeviceAccess();
-  return role === 'owner' || role === 'admin';
+export async function verifyOwnerDeviceAccess(deviceId, expectedUserId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!supabase) throw new Error('Supabase is not configured to verify device ownership.');
+
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError) throw sessionError;
+  const userId = sessionData.session?.user?.id;
+  if (!userId) throw new Error('Sign in with the account assigned as this device Owner.');
+  if (expectedUserId !== undefined &&
+      (typeof expectedUserId !== 'string' ||
+        userId.toLowerCase() !== expectedUserId.toLowerCase())) {
+    throw new Error('The authenticated account changed before Owner verification completed.');
+  }
+
+  const { data: assignedData, error: assignedError } = await supabase.functions.invoke(
+    'list-assigned-devices',
+    { body: {} },
+  );
+  if (assignedError) throw assignedError;
+  if (!Array.isArray(assignedData?.devices)) {
+    throw new Error('The server returned an invalid assigned-device list.');
+  }
+  const assignment = assignedData.devices.find((device) =>
+    String(device?.id || '').toLowerCase() === scopedDeviceId
+  );
+  if (!assignment) {
+    throw new Error('Access denied. This account is not the assigned Owner for this ESP32.');
+  }
+
+  const deviceName = assignment.device_name;
+  if (typeof deviceName !== 'string' || !deviceName || deviceName.trim() !== deviceName) {
+    throw new Error('The device name could not be verified for the existing Owner assignment.');
+  }
+  const owned = await verifyDeviceAccess(scopedDeviceId);
+  if (!owned) {
+    throw new Error('Access denied. This account is not the assigned Owner for this ESP32.');
+  }
+  return { userId, device: assignment };
 }
 
-async function getOwnerIdentity() {
+export async function verifyOwnerDevice(deviceId) {
+  return verifyDeviceAccess(deviceId);
+}
+
+async function getOwnerIdentity(deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
   if (!supabase) {
-    const stored = await SecureStore.getItemAsync(`aquasense.admin.ble.active.${aquasenseDeviceId}`);
-    if (!stored) throw new Error('Sign in as the enrolled Admin before using cycle controls.');
+    const stored = await SecureStore.getItemAsync(`aquasense.admin.ble.active.${scopedDeviceId}`);
+    if (!stored) throw new Error('Sign in with the Owner account authorized for cycle controls.');
     const record = JSON.parse(stored);
-    if (typeof record.user_id !== 'string') throw new Error('Saved Admin identity is invalid.');
+    if (typeof record.user_id !== 'string') throw new Error('Saved device authorization identity is invalid.');
     return record.user_id;
   }
   const { data, error } = await supabase.auth.getSession();
   if (error) throw error;
-  if (!data.session?.user?.id) throw new Error('Sign in as the enrolled Admin before using cycle controls.');
+  if (!data.session?.user?.id) throw new Error('Sign in with the Owner account authorized for cycle controls.');
   return data.session.user.id;
 }
 
@@ -168,7 +223,7 @@ async function getAdminCertificate(deviceId, userId, alias, challenge) {
   const key = cacheKey(deviceId, userId);
   const cached = parseCachedCertificate(await SecureStore.getItemAsync(key), userId);
   if (!supabase) {
-    if (!cached) throw new Error('An Admin certificate must be enrolled while online before offline cycle control.');
+    if (!cached) throw new Error('Device authorization must be enrolled while online before offline cycle control.');
     return { certificate: cached, trustUpdate: null };
   }
 
@@ -190,12 +245,12 @@ async function getAdminCertificate(deviceId, userId, alias, challenge) {
         !/^[1-9][0-9]{0,18}$/.test(version) ||
         !/^[0-9a-f]{128}$/.test(timeSignature) ||
         !/^[0-9a-f]{128}$/.test(policySignature)) {
-      throw new Error('The server returned an invalid Admin time or policy proof.');
+      throw new Error('The server returned an invalid device authorization time or policy proof.');
     }
     if (policy?.format === 'v2') {
       const entries = Array.isArray(policy.admin_keys) ? policy.admin_keys : [];
       if (entries.length < 2 || entries.length > 16) {
-        throw new Error('The server returned an invalid multi-Admin policy size.');
+        throw new Error('The server returned an invalid device authorization policy size.');
       }
       const normalized = entries.map((entry) => ({
         user_id: String(entry?.user_id || '').toLowerCase(),
@@ -207,7 +262,7 @@ async function getAdminCertificate(deviceId, userId, alias, challenge) {
             !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(entry.user_id) ||
             !/^[0-9a-f]{128}$/.test(entry.public_key_hex)
           )) {
-        throw new Error('The server returned an invalid multi-Admin policy entry.');
+        throw new Error('The server returned an invalid device authorization policy entry.');
       }
       const encodedEntries = normalized
         .map((entry) => `${entry.user_id}:${entry.public_key_hex}`)
@@ -220,7 +275,7 @@ async function getAdminCertificate(deviceId, userId, alias, challenge) {
     if (policy?.format !== 'v1' ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(userIdValue) ||
         !/^[0-9a-f]{128}$/.test(publicKeyValue)) {
-      throw new Error('The server returned an invalid single-Admin policy.');
+      throw new Error('The server returned an invalid Owner authorization policy.');
     }
     return `TRUST_SYNC|${challenge.toLowerCase()}|${issuedAt}|${timeSignature}|${version}|${userIdValue}|${publicKeyValue}|${policySignature}`;
   };
@@ -238,20 +293,22 @@ async function getAdminCertificate(deviceId, userId, alias, challenge) {
         await clearCachedCertificate(deviceId, userId, key);
       }
       let serverMessage = '';
-      if (error?.context && typeof error.context.clone === 'function') {
-        try {
-          serverMessage = (await error.context.clone().json())?.error || '';
-        } catch {
-          serverMessage = '';
-        }
-      }
-      throw new Error(serverMessage || error?.message || 'Admin authorization could not be refreshed.');
+            if (error?.context && typeof error.context.clone === 'function') {
+              try {
+                const payload = await error.context.clone().json();
+                const code = String(payload?.code || '');
+                serverMessage = ADMIN_CERT_ERROR_MESSAGES[code] || payload?.error || '';
+              } catch {
+                serverMessage = '';
+              }
+            }
+            throw new Error(serverMessage || error?.message || 'Device authorization could not be refreshed.');
     }
     return { certificate: cached, trustUpdate: null };
   }
 
   const initialTrustUpdate = makeTrustUpdate(initialData, challenge);
-  if (initialData?.role !== 'owner' && initialData?.role !== 'admin') {
+  if (initialData?.role !== 'owner') {
     await clearCachedCertificate(deviceId, userId, key);
     return { certificate: null, trustUpdate: initialTrustUpdate };
   }
@@ -282,14 +339,14 @@ async function getAdminCertificate(deviceId, userId, alias, challenge) {
   return { certificate: issuedData.certificate, trustUpdate };
 }
 
-export async function makeCycleAuthorization(command, challenge) {
-  if (!aquasenseDeviceId) throw new Error('A device ID is required for Admin cycle authorization.');
-  if (!/^([0-9a-f]{32})$/i.test(challenge)) throw new Error('The ESP32 returned an invalid Admin challenge.');
+export async function makeCycleAuthorization(command, challenge, deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!/^([0-9a-f]{32})$/i.test(challenge)) throw new Error('The ESP32 returned an invalid device authorization challenge.');
 
-  const userId = await getOwnerIdentity();
-  const alias = `admin-${aquasenseDeviceId}-${userId}`;
+  const userId = await getOwnerIdentity(scopedDeviceId);
+  const alias = `admin-${scopedDeviceId}-${userId}`;
   const { certificate, trustUpdate } = await getAdminCertificate(
-    aquasenseDeviceId,
+    scopedDeviceId,
     userId,
     alias,
     challenge,
@@ -297,7 +354,7 @@ export async function makeCycleAuthorization(command, challenge) {
   if (!certificate) return { authorization: null, trustUpdate };
   const module = getCryptoModule();
   const commandHash = await module.sha256Hex(command);
-  const message = `AQUASENSE-CYCLE-V1|${aquasenseDeviceId}|${challenge.toLowerCase()}|${commandHash}`;
+  const message = `AQUASENSE-CYCLE-V1|${scopedDeviceId}|${challenge.toLowerCase()}|${commandHash}`;
   const signature = derSignatureToRawHex(await module.signMessage(alias, message));
   return {
     authorization: `CYCLE_AUTH|${challenge.toLowerCase()}|${commandHash}|${signature}|${certificate}`,
@@ -305,20 +362,20 @@ export async function makeCycleAuthorization(command, challenge) {
   };
 }
 
-export async function makeAdminSessionAuthorization(challenge) {
-  if (!aquasenseDeviceId) throw new Error('A device ID is required for Admin BLE authorization.');
-  if (!/^([0-9a-f]{32})$/i.test(challenge)) throw new Error('The ESP32 returned an invalid Admin challenge.');
+export async function makeAdminSessionAuthorization(challenge, deviceId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  if (!/^([0-9a-f]{32})$/i.test(challenge)) throw new Error('The ESP32 returned an invalid device authorization challenge.');
 
-  const userId = await getOwnerIdentity();
-  const alias = `admin-${aquasenseDeviceId}-${userId}`;
+  const userId = await getOwnerIdentity(scopedDeviceId);
+  const alias = `admin-${scopedDeviceId}-${userId}`;
   const { certificate, trustUpdate } = await getAdminCertificate(
-    aquasenseDeviceId,
+    scopedDeviceId,
     userId,
     alias,
     challenge,
   );
   if (!certificate) return { authorization: null, trustUpdate };
-  const message = `AQUASENSE-ADMIN-SESSION-V1|${aquasenseDeviceId}|${challenge.toLowerCase()}`;
+  const message = `AQUASENSE-ADMIN-SESSION-V1|${scopedDeviceId}|${challenge.toLowerCase()}`;
   const signature = derSignatureToRawHex(await getCryptoModule().signMessage(alias, message));
   return {
     authorization: `SESSION_AUTH|${challenge.toLowerCase()}|${signature}|${certificate}`,

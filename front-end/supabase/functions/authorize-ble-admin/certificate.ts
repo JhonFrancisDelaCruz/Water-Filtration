@@ -50,6 +50,92 @@ function hexString(bytes: Uint8Array) {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function derElement(tag: number, value: Uint8Array) {
+  const lengthBytes: number[] = [];
+  if (value.length < 0x80) {
+    lengthBytes.push(value.length);
+  } else {
+    let remaining = value.length;
+    const encoded: number[] = [];
+    while (remaining > 0) {
+      encoded.unshift(remaining & 0xff);
+      remaining >>>= 8;
+    }
+    lengthBytes.push(0x80 | encoded.length, ...encoded);
+  }
+  return new Uint8Array([tag, ...lengthBytes, ...value]);
+}
+
+function decodePrivateKeyPem(pem: string) {
+  const normalized = pem.replace(/\\n/g, "\n").trim();
+  const match = /^-----BEGIN (PRIVATE KEY|EC PRIVATE KEY)-----\s*([\s\S]*?)\s*-----END \1-----$/.exec(normalized);
+  if (!match) throw new Error("Unsupported P-256 private key PEM");
+  const encoded = match[2].replace(/\s/g, "");
+  const binary = atob(encoded);
+  const keyBytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  if (match[1] === "PRIVATE KEY") return keyBytes;
+
+  const algorithmIdentifier = new Uint8Array([
+    0x30, 0x13,
+    0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+  ]);
+  const privateKeyOctets = derElement(0x04, keyBytes);
+  const version = new Uint8Array([0x02, 0x01, 0x00]);
+  return derElement(0x30, new Uint8Array([
+    ...version,
+    ...algorithmIdentifier,
+    ...privateKeyOctets,
+  ]));
+}
+
+export async function diagnoseP256SigningKey(pem: string) {
+  const normalized = pem.replace(/\\n/g, "\n").trim();
+  const header = /^-----BEGIN ([A-Z0-9 ]+)-----/.exec(normalized)?.[1];
+  const pemHeaderType = header || "missing";
+  const supportedPemHeader = header === "PRIVATE KEY" || header === "EC PRIVATE KEY";
+  const pemBody = /^-----BEGIN ([A-Z0-9 ]+)-----\s*([\s\S]*?)\s*-----END \1-----$/.exec(normalized)?.[2];
+
+  let base64DecodingSucceeded = false;
+  let decodedByteLength: number | null = null;
+  if (pemBody !== undefined) {
+    try {
+      decodedByteLength = atob(pemBody.replace(/\s/g, "")).length;
+      base64DecodingSucceeded = true;
+    } catch {
+      // Only safe decode metadata is returned.
+    }
+  }
+
+  let importSucceeded = false;
+  let errorName: string | null = null;
+  try {
+    await importP256SigningKey(pem);
+    importSucceeded = true;
+  } catch (error) {
+    errorName = error instanceof Error ? error.name : "UnknownError";
+  }
+
+  return {
+    pemHeaderType,
+    supportedPemHeader,
+    base64DecodingSucceeded,
+    decodedByteLength,
+    importSucceeded,
+    errorName,
+  };
+}
+
+export async function importP256SigningKey(pem: string) {
+  return await crypto.subtle.importKey(
+    "pkcs8",
+    decodePrivateKeyPem(pem),
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+}
+
 function base64Url(bytes: Uint8Array) {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);

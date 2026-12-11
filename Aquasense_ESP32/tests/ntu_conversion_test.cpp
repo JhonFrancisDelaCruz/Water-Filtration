@@ -1,0 +1,38 @@
+#include <cassert>
+#include <cmath>
+#include <limits>
+
+#include "../config.h"
+#include "../ntu_conversion.h"
+#include "../sensor_voltage.h"
+
+int main() {
+  assert(calculateNTU(2.47f, 4.18f) == 3000.0f);
+  assert(calculateNTU(2.50f, 4.18f) == 3000.0f);
+  assert(std::fabs(calculateNTU(3.50f, 4.18f) - 1978.0f) < 0.5f);
+  assert(calculateNTU(4.18f, 4.18f) == 0.0f);
+  assert(calculateNTU(4.20f, 4.18f) == 0.0f);
+  assert(calculateNTU(0.0f, 4.18f) == 3000.0f);
+  assert(calculateNTU(3.50f, 4.18f) < calculateNTU(3.50f, 4.20f));
+  assert(isValidCleanWaterVoltage(3.50f));
+  assert(!isValidCleanWaterVoltage(3.49f));
+  assert(isValidCleanWaterVoltage(TURBIDITY_V_CLEAR_VOLTS));
+  assert(calculateNTU(TURBIDITY_V_CLEAR_VOLTS, TURBIDITY_V_CLEAR_VOLTS) == 0.0f);
+  const float filteredCloudyVoltage = updateSensorVoltageEma(
+    TURBIDITY_V_CLEAR_VOLTS, 3.70f, TURBIDITY_EMA_ALPHA);
+  assert(filteredCloudyVoltage < TURBIDITY_V_CLEAR_VOLTS);
+  assert(calculateNTU(filteredCloudyVoltage, TURBIDITY_V_CLEAR_VOLTS) > 0.0f);
+  assert(std::isnan(calculateNTU(3.5f, 0.0f)));
+  assert(std::isnan(calculateNTU(3.5f, 3.49f)));
+  assert(std::isnan(calculateNTU(3.5f, 2.49f)));
+  assert(std::isnan(calculateNTU(3.5f, 5.01f)));
+  assert(std::isnan(calculateNTU(NAN, 4.18f)));
+  assert(std::isnan(calculateNTU(std::numeric_limits<float>::infinity(), 4.18f)));
+  assert(std::isnan(calculateNTU(5.01f, 4.18f)));
+  const float adcInputMilliVolts = 4000.0f / TURBIDITY_DIVIDER_MULTIPLIER;
+  const float reconstructedVoltage = sensorOutputVoltageFromAdcMillivolts(
+    adcInputMilliVolts, TURBIDITY_DIVIDER_MULTIPLIER);
+  assert(std::fabs(reconstructedVoltage - 4.0f) < 0.001f);
+  assert(calculateNTU(reconstructedVoltage, 4.0f) == 0.0f);
+  return 0;
+}

@@ -31,8 +31,6 @@ create unique index if not exists alerts_device_event_key_uidx
   on public.alerts (device_id, event_key)
   where event_key is not null;
 
-grant select (event_type, event_key, data_source, device_reading_id) on public.alerts to anon;
-
 create or replace function public.create_aquasense_alert(
   p_device_id uuid,
   p_event_type text,
@@ -111,7 +109,4 @@ revoke all on function public.create_aquasense_alert(uuid, text, text, text, tex
   from public, authenticated;
 revoke all on function public.manage_aquasense_alert(uuid, text, bigint)
   from public, authenticated;
-grant execute on function public.create_aquasense_alert(uuid, text, text, text, text, timestamptz) to anon;
-grant execute on function public.manage_aquasense_alert(uuid, text, bigint) to anon;
-
 commit;
