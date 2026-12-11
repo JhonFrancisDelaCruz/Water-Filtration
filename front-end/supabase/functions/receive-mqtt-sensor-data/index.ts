@@ -1,8 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import {
-  parseClarityMeasurement,
-  parseNtuMeasurement,
-} from "../_shared/ntuMeasurement.ts";
+import { parseNtuMeasurement } from "../_shared/ntuMeasurement.ts";
 import { resolveMqttDevice, UUID_V4_RE } from "./mqttValidation.ts";
 
 const supabase = createClient(
@@ -81,7 +78,6 @@ Deno.serve(async (request) => {
 
     const status = body.water_status;
     const measurement = parseNtuMeasurement(body.ntu_value);
-    const clarity = parseClarityMeasurement(body.clarity_percentage);
     const mqttUsername = envelope?.username;
     const bodyDeviceId = body.device_id;
     const readingId = body.reading_id;
@@ -97,8 +93,7 @@ Deno.serve(async (request) => {
       typeof timestamp !== "string" ||
       !ISO_TIMESTAMP_RE.test(timestamp) ||
       !Number.isFinite(Date.parse(timestamp)) ||
-      measurement === null ||
-      clarity === null
+      measurement === null
     ) {
       return respond({ error: "Invalid MQTT sensor event" }, 400);
     }
@@ -147,12 +142,7 @@ Deno.serve(async (request) => {
           device_reading_id: readingId,
           data_source: "physical_sensor",
           device_id: deviceId,
-          // Legacy compatibility column temporarily mirrors NTU; it never stores ADC.
-          turbidity_value: measurement.ntuValue,
-          sensor_voltage: null,
           ntu_value: measurement.ntuValue,
-          ntu_calibrated: true,
-          clarity_percentage: clarity.clarityPercentage,
           water_status: status,
           created_at: timestamp,
         },
