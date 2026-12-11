@@ -11,7 +11,10 @@ export function isValidSensorReading(reading, nowMs = Date.now()) {
   const clarity = reading.clarity_percentage;
   const hasClarity = clarity !== null && clarity !== undefined && clarity !== ''
     && Number.isFinite(Number(clarity)) && Number(clarity) >= 0 && Number(clarity) <= 100;
-  if (!hasNtu && !hasClarity) return false;
+  const adc = reading.turbidity_value ?? reading.raw_adc ?? reading.adc;
+  const hasAdc = adc !== null && adc !== undefined && adc !== ''
+    && Number.isInteger(Number(adc)) && Number(adc) >= 0 && Number(adc) <= 4095;
+  if (!hasNtu && !hasClarity && !hasAdc) return false;
   const timestamp = Date.parse(reading.created_at);
   return Number.isFinite(timestamp)
     && timestamp <= nowMs + MAX_FUTURE_READING_MS;
