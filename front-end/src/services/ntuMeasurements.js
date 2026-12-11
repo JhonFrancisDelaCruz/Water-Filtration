@@ -15,6 +15,13 @@ export function normalizeNtuValue(value) {
   return ntu !== null && ntu >= 0 && ntu <= MAX_SENSOR_NTU ? ntu : null;
 }
 
+export function normalizeClarityPercentage(value) {
+  const percentage = parseFiniteValue(value);
+  return percentage !== null && percentage >= 0 && percentage <= 100
+    ? percentage
+    : null;
+}
+
 // The app accepts and displays the NTU value calculated by ESP32 firmware.
 export function normalizeCalibratedNtuValue(reading) {
   return normalizeNtuValue(reading?.ntu_value);
