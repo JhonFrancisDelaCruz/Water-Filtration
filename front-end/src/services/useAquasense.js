@@ -628,6 +628,28 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     setCycleNotification(null);
   }, []);
 
+  // A dropped BLE connection must switch Offline Mode off instead of leaving
+  // its control enabled or silently trying to reconnect in the background.
+  const disableOfflineModeAfterBleLoss = useCallback(async (reason = 'Bluetooth connection was lost. Offline Mode has been turned off.') => {
+    manualBleDisconnect.current = true;
+    bleAutoReconnectRef.current = false;
+    reconnectAttemptsRef.current = 0;
+    clearReconnectTimer();
+    bleBoundDeviceIdRef.current = '';
+    await cleanupBleSubscriptions();
+    try {
+      if (offlineModeEnabled) await setOfflineModeEnabled(false);
+    } catch (storageError) {
+      console.warn('[BLE] Could not turn off Offline Mode after disconnect:', storageError?.message || storageError);
+    }
+    if (mountedRef.current) {
+      setBleStatus('disconnected');
+      resetLiveBleReadings();
+      setBleError(reason);
+    }
+  }, [cleanupBleSubscriptions, clearReconnectTimer, offlineModeEnabled, resetLiveBleReadings, setOfflineModeEnabled]);
+
+
   useEffect(() => {
     if (wasOwnerRef.current && !isOwner) {
       void clearBleAdminSession().catch(async () => {
@@ -1026,27 +1048,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       setBleError('');
     }
   }, [cleanupBleSubscriptions, clearReconnectTimer, resetLiveBleReadings]);
-
-  // A dropped BLE connection must switch Offline Mode off instead of leaving
-  // its control enabled or silently trying to reconnect in the background.
-  const disableOfflineModeAfterBleLoss = useCallback(async (reason = 'Bluetooth connection was lost. Offline Mode has been turned off.') => {
-    manualBleDisconnect.current = true;
-    bleAutoReconnectRef.current = false;
-    reconnectAttemptsRef.current = 0;
-    clearReconnectTimer();
-    bleBoundDeviceIdRef.current = '';
-    await cleanupBleSubscriptions();
-    try {
-      if (offlineModeEnabled) await setOfflineModeEnabled(false);
-    } catch (storageError) {
-      console.warn('[BLE] Could not turn off Offline Mode after disconnect:', storageError?.message || storageError);
-    }
-    if (mountedRef.current) {
-      setBleStatus('disconnected');
-      resetLiveBleReadings();
-      setBleError(reason);
-    }
-  }, [cleanupBleSubscriptions, clearReconnectTimer, offlineModeEnabled, resetLiveBleReadings, setOfflineModeEnabled]);
 
   // A saved Offline Mode preference must reconnect after app restart. If that
   // connection cannot be established, clear the preference so the app returns
