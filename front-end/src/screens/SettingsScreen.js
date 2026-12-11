@@ -47,6 +47,7 @@ export default function SettingsScreen({
     bleStatus,
     bleError,
     wifiOnline,
+    connectBle,
     disconnectBle,
   } = useAquasense();
   const { latest: mqttLatest, now } = useMqtt();
@@ -204,6 +205,14 @@ export default function SettingsScreen({
         await setOfflineModeEnabled(false);
       }
     } catch (saveError) {
+      if (enabled) {
+        // Never leave Offline Mode enabled when Bluetooth is unavailable.
+        try {
+          await setOfflineModeEnabled(false);
+        } catch (resetError) {
+          console.warn('[Offline Mode] Could not reset the saved preference', resetError?.message || resetError);
+        }
+      }
       setOfflineModeActionError(saveError?.message || 'Offline Mode preference could not be saved.');
     } finally {
       setOfflineModeSaving(false);
