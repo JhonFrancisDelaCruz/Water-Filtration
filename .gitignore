@@ -9,5 +9,6 @@ Aquasense_ESP32/mqtt_secrets.h
 **/.env.*
 !**/.env.example
 front-end/supabase/.temp/
+front-end/.secrets/
 **/node_modules/
 **/.expo/
