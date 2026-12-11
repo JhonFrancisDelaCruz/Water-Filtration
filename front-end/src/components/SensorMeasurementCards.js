@@ -7,19 +7,17 @@ import {
   formatNtuValue,
   normalizeCalibratedNtuValue,
 } from '../services/ntuMeasurements';
+import { calculateClarityResult } from '../services/sensorCalibrationMath';
 
 export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
   const { dark } = useTheme();
   const palette = getColors(dark);
   const ntu = normalizeCalibratedNtuValue(reading);
-  const rawClarity = reading?.clarity_percentage;
-  const parsedClarity = rawClarity === null || rawClarity === undefined || rawClarity === ''
-    ? null
-    : Number(rawClarity);
-  const clarity = Number.isFinite(parsedClarity) && parsedClarity >= 0 && parsedClarity <= 100
-    ? parsedClarity
-    : null;
-  const displayClarity = clarity === null ? null : Math.round(clarity * 100) / 100;
+  // turbidity_value is the ADC reading received and stored for this physical sensor.
+  // Calculate the display locally; do not depend on a precomputed clarity_percentage.
+  const rawAdc = reading?.turbidity_value ?? reading?.raw_adc ?? reading?.adc;
+  const clarityResult = calculateClarityResult(rawAdc);
+  const displayClarity = clarityResult.percentage;
 
   return (
     <View style={styles.stack}>
@@ -91,8 +89,8 @@ export default function SensorMeasurementCards({ reading, onOpenCalibration }) {
         </View>
         <Text style={[styles.caption, { color: palette.mutedText }]}>
           {displayClarity === null
-            ? 'Waiting for a valid clarity percentage from the sensor.'
-            : 'Relative clarity estimate from the ESP32 reference scale; not a certified water-quality measurement.'}
+            ? 'Waiting for a valid ADC sensor reading.'
+            : 'Calculated from the received ADC reading using the app reference scale; not a certified water-quality measurement.'}
         </Text>
       </View>
     </View>
