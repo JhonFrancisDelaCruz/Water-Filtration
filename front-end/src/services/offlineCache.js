@@ -1,6 +1,5 @@
 import { filterDeviceRecords, requireDeviceId } from './deviceScope.js';
 import {
-  NTU_REFERENCE_CALIBRATION_APPROVED,
   normalizeClarityPercentage,
   normalizeNtuValue,
   normalizeSensorVoltage,
@@ -26,24 +25,15 @@ export function mergeCachedReadings(existingRows, incomingRows, deviceId) {
   );
 
   for (const reading of filterDeviceRecords(incomingRows, scopedDeviceId)) {
-    const adc = reading.turbidity_value === null || reading.turbidity_value === undefined
-      ? null
-      : Number(reading.turbidity_value);
-    const sensorVoltage = reading.sensor_voltage === null || reading.sensor_voltage === undefined
-      ? null
-      : normalizeSensorVoltage(reading.sensor_voltage);
-    const reportedNtu = reading.ntu_value === null || reading.ntu_value === undefined
-      ? null
-      : normalizeNtuValue(reading.ntu_value);
-    const ntuCalibrated = NTU_REFERENCE_CALIBRATION_APPROVED
-      && reading.ntu_calibrated === true
-      && reportedNtu !== null
-      && sensorVoltage !== null;
+    const reportedNtu = normalizeNtuValue(reading.ntu_value);
+    const ntuCalibrated = reportedNtu !== null;
+    const compatibilityValue = reportedNtu === null ? null : Math.round(reportedNtu);
+    const sensorVoltage = null;
     const clarityPercentage = reading.clarity_percentage === null || reading.clarity_percentage === undefined
       ? null
       : normalizeClarityPercentage(reading.clarity_percentage);
     if (reading.data_source !== 'physical_sensor'
-        || (adc !== null && (!Number.isInteger(adc) || adc < 0 || adc > 4095))
+        || reportedNtu === null
         || (reading.sensor_voltage !== null && reading.sensor_voltage !== undefined && sensorVoltage === null)
         || (reading.ntu_value !== null && reading.ntu_value !== undefined && reportedNtu === null)
         || (reading.clarity_percentage !== null && reading.clarity_percentage !== undefined && clarityPercentage === null)
@@ -60,7 +50,7 @@ export function mergeCachedReadings(existingRows, incomingRows, deviceId) {
       ...reading,
       id: String(reading.id || identity),
       device_id: scopedDeviceId,
-      turbidity_value: adc,
+      turbidity_value: compatibilityValue,
       sensor_voltage: sensorVoltage,
       ntu_value: ntuCalibrated ? reportedNtu : null,
       ntu_calibrated: ntuCalibrated,
