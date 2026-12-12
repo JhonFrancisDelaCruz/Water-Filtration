@@ -217,7 +217,7 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
   if (!supabase) throw new Error('Supabase is not configured.');
   if (!Number.isInteger(maxPoints) || maxPoints < 3) throw new Error('Graph point limit must be at least three.');
 
-  const columns = 'id, device_reading_id, ntu_value, water_status, created_at';
+  const columns = 'id, device_reading_id, turbidity_value, water_status, created_at';
   const buildQuery = (ascending, includeCount = false) => {
     let query = includeCount
       ? supabase.from('sensor_readings').select(columns, { count: 'exact' })
@@ -225,9 +225,9 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
     query = query
       .eq('device_id', scopedDeviceId)
       .eq('data_source', 'physical_sensor')
-      .not('ntu_value', 'is', null)
-      .gte('ntu_value', 0)
-      .lte('ntu_value', 3000)
+      .not('turbidity_value', 'is', null)
+      .gte('turbidity_value', 0)
+      .lte('turbidity_value', 4095)
       .order('created_at', { ascending })
       .order('id', { ascending });
     if (from) query = query.gte('created_at', from);
@@ -262,8 +262,8 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
 
   const consider = (reading, index) => {
     const time = Date.parse(reading.created_at);
-    const value = Number(reading.ntu_value);
-    if (!Number.isFinite(time) || !Number.isFinite(value) || value < 0 || value > 3000) return;
+    const value = Number(reading.turbidity_value);
+    if (!Number.isFinite(time) || !Number.isFinite(value) || value < 0 || value > 4095) return;
     if (String(reading.id) === String(first.id) || String(reading.id) === String(latest.id)) return;
 
     const bucketIndex = endTime > startTime
@@ -272,13 +272,13 @@ export async function getRepresentativeReadings({ deviceId, from, to, maxPoints 
     const bucket = buckets[bucketIndex];
 
     if (!bucket.minimum
-      || value < Number(bucket.minimum.ntu_value)
+      || value < Number(bucket.minimum.turbidity_value)
       || (value === Number(bucket.minimum.ntu_value) && time < Date.parse(bucket.minimum.created_at))) {
       bucket.minimum = reading;
     }
 
     if (!bucket.maximum
-      || value > Number(bucket.maximum.ntu_value)
+      || value > Number(bucket.maximum.turbidity_value)
       || (value === Number(bucket.maximum.ntu_value) && time > Date.parse(bucket.maximum.created_at))) {
       bucket.maximum = reading;
     }
