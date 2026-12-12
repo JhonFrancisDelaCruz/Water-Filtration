@@ -10,8 +10,6 @@ import FiltrationCycleSection from '../components/FiltrationCycleSection';
 import NoDeviceState from '../components/NoDeviceState';
 import { getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
-import { useMqtt } from '../services/useMqtt';
-import { isBackendConfigured } from '../services/supabase';
 import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 import {
   isSensorReadingStale,
@@ -34,9 +32,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
   const {
     activeReadings: storedReadings,
     activeActivity: activity,
-    connectionMode,
     offlineModeEnabled,
-    wifiOnline,
     wifiApStatus,
     wifiApSensorValid,
     wifiApError,
@@ -45,17 +41,11 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
     activeDeviceId,
     refresh,
   } = useAquasense();
-  const { readings: mqttReadings, status: mqttStatus } = useMqtt();
   const [nowMs, setNowMs] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const currentTimeMs = nowMs;
-  const isDirectWifiMode = connectionMode === 'wifi_ap_offline';
-  const useCachedData = offlineModeEnabled || (connectionMode !== 'wifi_online' && mqttStatus !== 'connected');
-  const readings = useMemo(() => {
-    if (!activeDeviceId) return [];
-    if (isDirectWifiMode || offlineModeEnabled) return storedReadings;
-    return mergeSensorReadings(storedReadings, mqttReadings);
-  }, [activeDeviceId, isDirectWifiMode, offlineModeEnabled, storedReadings, mqttReadings]);
+  const isDirectWifiMode = true;
+  const readings = useMemo(() => activeDeviceId ? storedReadings : [], [activeDeviceId, storedReadings]);
   const latest = activeDeviceId
     ? selectLatestSensorReading(readings, currentTimeMs)
     : null;
@@ -104,7 +94,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
   // Realtime may be connected before the snapshot poll has refreshed device.last_seen.
   // Treat the cloud as online when either the snapshot API or Realtime is connected;
   // device activity is shown separately by the sensor status badge.
-  const isCloudOnline = wifiApStatus === 'connected';
+  const isConnected = wifiApStatus === 'connected';
 
 
   const retryReading = async () => {
@@ -160,13 +150,13 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
           </View>
           <View style={[
             styles.modeBadge,
-            { backgroundColor: isCloudOnline ? palette.successBg : palette.neutralBg },
+            { backgroundColor: isConnected ? palette.successBg : palette.neutralBg },
           ]}>
             <View style={[
               styles.modeDot,
-              { backgroundColor: isCloudOnline ? palette.success : palette.inactive },
+              { backgroundColor: isConnected ? palette.success : palette.inactive },
             ]} />
-            <Text style={[styles.modeText, { color: isCloudOnline ? palette.success : palette.neutralText }]}>
+            <Text style={[styles.modeText, { color: isConnected ? palette.success : palette.neutralText }]}>
               {wifiApStatus === 'connected' ? 'Connected' : loading ? 'Connecting…' : 'Not connected'}
             </Text>
           </View>
@@ -204,7 +194,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
             style={styles.liveBadge}
           />
         </View>
-        {error && !isDirectWifiMode ? (
+        {false ? (
           <Button
             title="Retry sensor data"
             icon="refresh"
