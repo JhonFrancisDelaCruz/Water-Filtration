@@ -67,6 +67,8 @@ function parseManilaDate(value, endOfDay = false) {
 
 function ReadingRow({ reading, palette }) {
   const ntu = normalizeCalibratedNtuValue(reading);
+  const rawAdc = Number(reading.turbidity_value ?? reading.raw_adc);
+  const hasAdc = Number.isInteger(rawAdc) && rawAdc >= 0 && rawAdc <= 4095;
   return (
     <View style={[styles.readingRow, { borderTopColor: palette.divider }]}>
       <View style={styles.readingDetails}>
@@ -83,12 +85,12 @@ function ReadingRow({ reading, palette }) {
         </Text>
         <View style={styles.badgeGroup}>
           <Text style={[styles.measurementStatus, { color: palette.mutedText }]}>
-            {ntu === null ? 'NTU unavailable · calibration required or value not recorded' : 'Firmware-reported measurement'}
+            {ntu === null ? 'Raw sensor signal · NTU not calibrated' : 'Raw ADC with calibrated NTU available'}
           </Text>
         </View>
       </View>
       <Text style={[styles.readingValue, { color: palette.primary }]}>
-        {formatNtuValue(ntu)}
+        {hasAdc ? `${rawAdc.toLocaleString()} ADC` : formatNtuValue(ntu)}
       </Text>
     </View>
   );
@@ -105,6 +107,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
     isOwner,
     readings: cloudLiveReadings,
     bleReadings,
+    wifiApReadings,
     offlineReadings,
     offlineModeEnabled,
     backendStatus,
@@ -126,7 +129,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
     || (backendStatus !== 'connected' && backendStatus !== 'reconnecting');
   const source = forcedOffline ? 'offline' : manualSource ?? 'cloud';
   const liveReadings = source === 'offline'
-    ? mergeSensorReadings(offlineReadings, bleReadings)
+    ? mergeSensorReadings(offlineReadings, wifiApReadings, bleReadings)
     : cloudLiveReadings;
   const [nowMs, setNowMs] = useState(0);
   const [filter, setFilter] = useState('today');
@@ -253,12 +256,12 @@ export default function HistoryScreen({ onRegisterDevice }) {
             setRecordsDeviceId(activeDeviceId);
             setRecordsQueryKey(queryKey);
             setTrendRecords(graphReadings.flatMap((reading) => {
-              const ntu = normalizeCalibratedNtuValue(reading);
-              return ntu === null ? [] : [{
+              const adc = Number(reading.turbidity_value ?? reading.raw_adc);
+              return !Number.isInteger(adc) || adc < 0 || adc > 4095 ? [] : [{
                 id: reading.id,
                 device_reading_id: reading.device_reading_id || reading.id,
                 timestamp: reading.created_at,
-                value: ntu,
+                value: adc,
                 water_status: reading.water_status,
               }];
             }));
@@ -311,8 +314,8 @@ export default function HistoryScreen({ onRegisterDevice }) {
           && time >= rangeStart
           && time <= displayEnd
           && isValidSensorReading(reading, nowMs)) {
-          const ntu = normalizeCalibratedNtuValue(reading);
-          if (ntu === null) return;
+          const adc = Number(reading.turbidity_value ?? reading.raw_adc);
+          if (!Number.isInteger(adc) || adc < 0 || adc > 4095) return;
           const identity = String(reading.device_reading_id || reading.reading_id || reading.id);
           const existing = points.get(identity);
           if (existing && Date.parse(existing.timestamp) > time) return;
@@ -320,7 +323,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
             id: reading.id,
             device_reading_id: identity,
             timestamp: reading.created_at,
-            value: ntu,
+            value: adc,
             water_status: reading.water_status,
           });
         }
@@ -336,7 +339,7 @@ export default function HistoryScreen({ onRegisterDevice }) {
           && time <= displayEnd
           && Number.isFinite(point.value)
           && point.value >= 0
-          && point.value <= 3000;
+          && point.value <= 4095;
       })
       .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp) || String(a.id).localeCompare(String(b.id)))
       .map((point) => {
@@ -388,10 +391,10 @@ export default function HistoryScreen({ onRegisterDevice }) {
   const startItem = visibleTotalCount ? page * PAGE_SIZE + 1 : 0;
   const endItem = Math.min((page + 1) * PAGE_SIZE, visibleTotalCount);
   const trendDescription = filter === 'today'
-    ? 'Firmware-reported turbidity · today (NTU)'
+    ? 'Raw sensor signal · today (ADC)'
     : filter === 'custom'
-      ? 'Firmware-reported turbidity · selected range (NTU)'
-      : 'Firmware-reported turbidity · selected range (NTU)';
+      ? 'Raw sensor signal · selected range (ADC)'
+      : 'Raw sensor signal · selected range (ADC)';
 
   const selectFilter = (key) => {
     setFilter(key);
@@ -739,15 +742,15 @@ export default function HistoryScreen({ onRegisterDevice }) {
               <TurbidityChart
                 key={activeDeviceId}
                 data={trendData}
-                unit="NTU"
-                maxValue={3000}
+                unit="ADC"
+                maxValue={4095}
                 lineColor="#2563EB"
               />
             ) : visibleError ? (
               <Text style={[styles.message, { color: palette.mutedText }]}>This trend could not be loaded. Retry above.</Text>
             ) : (
               <Text style={[styles.message, { color: palette.mutedText }]}>
-                No NTU readings in this time range. Older readings without NTU are not converted.
+                No raw ADC readings in this time range. NTU is never inferred from ADC.
               </Text>
             )}
           </View>
