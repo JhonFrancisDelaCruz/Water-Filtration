@@ -3,17 +3,19 @@ import { StyleSheet, Text, View } from 'react-native';
 import Icon from './Icon';
 import { getColors, useTheme } from '../constants/theme';
 import { calculateClarityResult } from '../services/sensorCalibrationMath';
+import { useAquasense } from '../services/useAquasense';
 
 export default function SensorMeasurementCards({ reading }) {
   const { dark } = useTheme();
   const palette = getColors(dark);
+  const { sensorCalibration } = useAquasense();
   // Only display the actual 12-bit ADC measurement supplied by the ESP32.
   const rawValue = reading?.raw_adc ?? reading?.turbidity_value ?? reading?.adc;
   const numericAdc = rawValue === null || rawValue === undefined || rawValue === ''
     ? NaN : Number(rawValue);
   const rawAdc = Number.isInteger(numericAdc) && numericAdc >= 0 && numericAdc <= 4095
     ? numericAdc : null;
-  const clarityResult = calculateClarityResult(rawAdc);
+  const clarityResult = calculateClarityResult(rawAdc, sensorCalibration);
   const displayClarity = clarityResult.percentage;
 
   return (
@@ -77,7 +79,9 @@ export default function SensorMeasurementCards({ reading }) {
         <Text style={[styles.caption, { color: palette.mutedText }]}>
           {displayClarity === null
             ? 'Waiting for a valid ADC sensor reading.'
-            : 'Calculated from the received ADC reading using the app reference scale; not a certified water-quality measurement.'}
+            : clarityResult.calibrationSource === 'captured'
+              ? 'Calculated from your saved clear and cloudy ADC samples; not a certified water-quality measurement.'
+              : 'Calculated from the built-in reference scale until you capture clear and cloudy samples; not a certified water-quality measurement.'}
         </Text>
       </View>
     </View>
