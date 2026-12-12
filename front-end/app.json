@@ -12,40 +12,8 @@
     "android": {
       "predictiveBackGestureEnabled": false,
       "package": "com.aquasense.monitoring",
-      "intentFilters": [
-        {
-          "action": "VIEW",
-          "autoVerify": false,
-          "data": [
-            {
-              "scheme": "aquasense",
-              "host": "auth",
-              "pathPrefix": "/callback"
-            }
-          ],
-          "category": [
-            "BROWSABLE",
-            "DEFAULT"
-          ]
-        },
-        {
-          "action": "VIEW",
-          "autoVerify": false,
-          "data": [
-            {
-              "scheme": "aquasense",
-              "host": "auth",
-              "pathPrefix": "/callback"
-            }
-          ],
-          "category": [
-            "BROWSABLE",
-            "DEFAULT"
-          ]
-        }
-      ],
+      "intentFilters": [],
       "permissions": [
-        "android.permission.CAMERA",
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.ACCESS_WIFI_STATE",
@@ -60,14 +28,6 @@
     },
     "plugins": [
       "expo-router",
-      [
-        "expo-camera",
-        {
-          "cameraPermission": "Allow AquaSense to scan the device QR label.",
-          "recordAudioAndroid": false,
-          "barcodeScannerEnabled": true
-        }
-      ],
       [
         "react-native-ble-nitro/app.plugin.js",
         {
