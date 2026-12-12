@@ -149,13 +149,17 @@ export async function saveOfflineReading(reading) {
   if (!reading || typeof reading.device_reading_id !== 'string' || !UUID_RE.test(reading.device_reading_id)) {
     throw new Error('Offline reading must have a valid device_reading_id UUID.');
   }
+  const rawAdc = Number(reading.raw_adc ?? reading.turbidity_value);
+  const ntuCalibrated = reading.ntu_calibrated === true;
   const ntuValue = normalizeNtuValue(reading.ntu_value);
   const waterStatus = reading.water_status || 'Uncalibrated';
-  if (ntuValue === null
+  if (!Number.isInteger(rawAdc) || rawAdc < 0 || rawAdc > 4095
+      || (ntuCalibrated && ntuValue === null)
+      || (!ntuCalibrated && reading.ntu_value !== null && reading.ntu_value !== undefined)
       || !WATER_STATUSES.has(waterStatus)
       || typeof reading.created_at !== 'string'
       || !Number.isFinite(Date.parse(reading.created_at))) {
-    throw new Error('Offline reading must contain a valid firmware NTU value.');
+    throw new Error('Offline reading must contain a valid 12-bit ADC value and an explicitly valid calibration state.');
   }
   return serialize(async () => {
     const current = await readDeviceRows(READINGS_KEY, deviceId);
@@ -164,10 +168,12 @@ export async function saveOfflineReading(reading) {
     );
     if (existingIndex >= 0) {
       const existing = current[existingIndex];
-      if (normalizeNtuValue(existing.ntu_value) !== null) return current;
+      if (Number.isInteger(existing.raw_adc ?? existing.turbidity_value)
+          || normalizeNtuValue(existing.ntu_value) !== null) return current;
       const restored = current.map((item, index) => (
         index === existingIndex
-          ? { ...item, ntu_value: ntuValue, water_status: waterStatus, synced: false, synced_at: null }
+          ? { ...item, raw_adc: rawAdc, turbidity_value: rawAdc, ntu_value: ntuCalibrated ? ntuValue : null,
+            ntu_calibrated: ntuCalibrated, water_status: waterStatus, synced: false, synced_at: null }
           : item
       ));
       await writeDeviceRows(READINGS_KEY, deviceId, restored);
@@ -175,15 +181,19 @@ export async function saveOfflineReading(reading) {
     }
 
     const record = {
-      id: reading.id || `ble:${reading.device_reading_id}`,
+      id: reading.id || `wifi-ap:${reading.device_reading_id}`,
       device_reading_id: reading.device_reading_id,
       device_id: deviceId,
-      ntu_value: ntuValue,
+      turbidity_value: rawAdc,
+      raw_adc: rawAdc,
+      sensor_voltage: reading.sensor_voltage ?? null,
+      ntu_value: ntuCalibrated ? ntuValue : null,
+      ntu_calibrated: ntuCalibrated,
       clarity_percentage: reading.clarity_percentage ?? null,
       water_status: waterStatus,
       created_at: reading.created_at,
       data_source: 'physical_sensor',
-      source_mode: 'ble_offline',
+      source_mode: reading.source_mode || 'wifi_ap_offline',
       synced: false,
       synced_at: null,
     };
