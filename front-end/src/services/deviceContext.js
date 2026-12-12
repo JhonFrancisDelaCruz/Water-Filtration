@@ -98,7 +98,7 @@ export function DeviceProvider({ children }) {
         if (active && offlineModeRequestRef.current === requestId) {
           setOfflineModeState({
             userId: LOCAL_SCOPE,
-            enabled: value !== 'false',
+            enabled: true,
             loading: false,
             error: '',
           });
@@ -119,7 +119,7 @@ export function DeviceProvider({ children }) {
   }, [offlineModeKey, userId]);
 
   const setOfflineModeEnabled = useCallback(async (enabled) => {
-    const nextEnabled = Boolean(enabled);
+    const nextEnabled = true;
     const requestId = offlineModeRequestRef.current + 1;
     offlineModeRequestRef.current = requestId;
     const operation = offlineModeWriteRef.current
@@ -501,8 +501,7 @@ export function DeviceProvider({ children }) {
         }
       }
       if (!nextUserId) {
-        setLoading(false);
-        setError('');
+        void loadDevices();
         return;
       }
       void loadDevices();
