@@ -74,7 +74,7 @@ import { getBleReconnectDelay, getBleReconnectStatus } from './bleConnectionPoli
 import { normalizeCalibratedNtuValue } from './ntuMeasurements';
 import { classifyDataError } from './networkErrors';
 import { getSensorAlertTransition } from './sensorAlertLifecycle';
-import { connectToAquaSenseWifi, disconnectAquaSenseWifi, getAquaSenseWifiJson, isAquaSenseWifiConnected } from './esp32Wifi';
+import { connectToAquaSenseWifi, disconnectAquaSenseWifi, getAquaSenseWifiJson, isAquaSenseWifiConnected, withAquaSenseCloudNetwork } from './esp32Wifi';
 
 const AquasenseContext = createContext(null);
 const MAX_READINGS_IN_MEMORY = 200;
@@ -443,7 +443,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         return true;
       }
 
-      const reachable = await checkInternetReachable();
+      const reachable = await withAquaSenseCloudNetwork(() => checkInternetReachable());
       if (!reachable) {
         failureMessages.push('Internet connection is not reachable yet.');
         if (isCurrentDevice(deviceId)) {
@@ -459,7 +459,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         if (!isCurrentDevice(deviceId)) return false;
         let results;
         try {
-          ({ readings: results } = await syncOfflineBatch({ deviceId, readings: batch }));
+          ({ readings: results } = await withAquaSenseCloudNetwork(() => syncOfflineBatch({ deviceId, readings: batch })));
         } catch (error) {
           readingUploadFailed = true;
           failureMessages.push(error?.message || 'Reading synchronization failed.');
@@ -488,11 +488,11 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         const firstId = unsyncedReadings[0].device_reading_id;
         const lastId = unsyncedReadings[unsyncedReadings.length - 1].device_reading_id;
         try {
-          await recordAlertEvent(
+          await withAquaSenseCloudNetwork(() => recordAlertEvent(
             deviceId,
             'cloud_sync_successful',
             `cloud-sync-success:${firstId}:${lastId}`,
-          );
+          ));
         } catch (error) {
           failureMessages.push(`Could not save the cloud-sync success alert: ${error?.message || 'storage error'}`);
         }
@@ -502,7 +502,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         const batch = cycles.slice(i, i + 50);
         if (!isCurrentDevice(deviceId)) return false;
         try {
-          const { cycles: results } = await syncOfflineBatch({ deviceId, cycles: batch });
+          const { cycles: results } = await withAquaSenseCloudNetwork(() => syncOfflineBatch({ deviceId, cycles: batch }));
           const acknowledged = [];
           batch.forEach((cycle, index) => {
             const result = results[index];
@@ -524,7 +524,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         const batch = unsyncedAlerts.slice(i, i + 50);
         if (!isCurrentDevice(deviceId)) return false;
         try {
-          const { alerts: results } = await syncOfflineBatch({ deviceId, alerts: batch });
+          const { alerts: results } = await withAquaSenseCloudNetwork(() => syncOfflineBatch({ deviceId, alerts: batch }));
           const acknowledgedIds = [];
           batch.forEach((alert, index) => {
             const result = results[index];
@@ -543,7 +543,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
       if (readingUploadFailed && unsyncedReadings.length) {
         try {
-          await recordCloudSyncFailure(deviceId);
+          await withAquaSenseCloudNetwork(() => recordCloudSyncFailure(deviceId));
         } catch (error) {
           failureMessages.push(`Could not save the cloud-sync failure alert: ${error?.message || 'storage error'}`);
         }
@@ -560,7 +560,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         return false;
       }
 
-      await refresh();
+      await withAquaSenseCloudNetwork(() => refresh());
       if (!isCurrentDevice(deviceId)) return false;
       if (isCurrentDevice(deviceId)) {
         setSyncStatus('synced');
@@ -572,7 +572,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       failureMessages.push(error?.message || 'Synchronization failed.');
       if (readingUploadFailed && unsyncedReadings.length) {
         try {
-          await recordCloudSyncFailure(deviceId);
+          await withAquaSenseCloudNetwork(() => recordCloudSyncFailure(deviceId));
         } catch (alertError) {
           failureMessages.push(`Could not save the cloud-sync failure alert: ${alertError?.message || 'storage error'}`);
         }
