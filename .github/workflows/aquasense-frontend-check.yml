@@ -36,7 +36,7 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
           if [ -z "$EXPO_TOKEN" ]; then
-            echo "Skipped: add the EXPO_TOKEN repository secret to enable production AAB builds." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "::error::EXPO_TOKEN is missing. Add it in GitHub repository Settings > Secrets and variables > Actions, then rerun this workflow. Production Android AAB was not built."
+            exit 1
           fi
           npx eas-cli@latest build --platform android --profile production --non-interactive --wait
