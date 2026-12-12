@@ -82,7 +82,8 @@ export async function getAquaSenseSensorSettings({ deviceId } = {}) {
 
 export async function saveAquaSenseSensorSettings({ muddyAdc, clearAdc, deviceId } = {}) {
   if (!Number.isInteger(muddyAdc) || !Number.isInteger(clearAdc) ||
-      muddyAdc < 0 || clearAdc > 4095 || clearAdc - muddyAdc < 50) {
+      muddyAdc < 0 || muddyAdc > 4095 || clearAdc < 0 || clearAdc > 4095 ||
+      clearAdc - muddyAdc < 50) {
     throw new Error('Set valid ADC thresholds with at least 50 counts between muddy and clear.');
   }
   if (!(await isAquaSenseWifiConnected())) {
@@ -101,9 +102,9 @@ export async function saveAquaSenseSensorSettings({ muddyAdc, clearAdc, deviceId
     if (!response.ok || payload?.success !== true) {
       throw new Error(payload?.message || payload?.error || 'The ESP32 could not save sensor settings.');
     }
-    if (deviceId) {
-      const device = await getAquaSenseWifiJson('/api/v1/device', { deviceId });
-      if (!device?.device_id) throw new Error('Could not verify the ESP32 after saving settings.');
+    const saved = await getAquaSenseWifiJson('/api/v1/sensor/settings', { deviceId });
+    if (saved?.muddy_adc !== muddyAdc || saved?.clear_adc !== clearAdc) {
+      throw new Error('The ESP32 did not confirm the saved LED thresholds.');
     }
     return { muddyAdc, clearAdc };
   } catch (error) {
