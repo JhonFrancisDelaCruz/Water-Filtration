@@ -966,9 +966,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
             setWifiApError(pollError?.message || 'The direct ESP32 Wi-Fi connection was lost.');
             setWifiApSensorValid(false);
             await disconnectAquaSenseWifi();
-            if (offlineModeEnabled) {
-              await setOfflineModeEnabled(false).catch(() => {});
-            }
           });
         }, 2000);
       } catch (connectionError) {
@@ -1197,7 +1194,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       if (!offlineModeEnabled) void disconnectWifiAp();
       return undefined;
     }
-    if (wifiApStatus === 'connected' || wifiApStatus === 'connecting') return undefined;
+    if (wifiApStatus === 'connected' || wifiApStatus === 'connecting' || wifiApStatus === 'error') return undefined;
     if (offlineModeConnectAttemptRef.current === deviceId) return undefined;
 
     offlineModeConnectAttemptRef.current = deviceId;
@@ -1206,7 +1203,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         if (activeDeviceIdRef.current !== deviceId) return;
         const reason = connectionError?.message || 'AquaSense Wi-Fi is temporarily unavailable.';
         console.warn('[Offline Mode] Direct Wi-Fi connection failed:', reason);
-        await setOfflineModeEnabled(false).catch(() => {});
       })
       .finally(() => {
         if (offlineModeConnectAttemptRef.current === deviceId) offlineModeConnectAttemptRef.current = '';
@@ -1385,7 +1381,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
               setWifiApStatus('error');
               setWifiApError('The direct ESP32 Wi-Fi connection was closed while AquaSense was in the background.');
               void disconnectWifiAp();
-              void setOfflineModeEnabled(false).catch(() => {});
             }
           });
         }
