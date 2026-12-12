@@ -12,6 +12,7 @@ import { getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
 import { isBackendConfigured } from '../services/supabase';
+import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 import {
   isSensorReadingStale,
   isValidSensorReading,
@@ -73,16 +74,17 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
     ? selectLatestSensorReading(readings, nowMs)
     : null;
 
+  const latestNtu = normalizeCalibratedNtuValue(latest);
+  const chartUnit = latestNtu === null ? 'ADC' : 'NTU';
+  const chartMaxValue = latestNtu === null ? 4095 : 3000;
   const chartData = useMemo(() => {
     if (!nowMs || !readings.length) return [];
-    const actualPoints = readings
+    const useNtu = latestNtu !== null;
+    return readings
       .filter((reading) => {
         const timestamp = Date.parse(reading.created_at);
-        return Number.isFinite(timestamp)
-          && isValidSensorReading(reading, nowMs)
-          && timestamp <= nowMs + 60000;
-      })
-      .filter((reading) => {
+        if (!Number.isFinite(timestamp) || !isValidSensorReading(reading, nowMs) || timestamp > nowMs + 60000) return false;
+        if (useNtu) return normalizeCalibratedNtuValue(reading) !== null;
         const adc = Number(reading.turbidity_value ?? reading.raw_adc);
         return Number.isInteger(adc) && adc >= 0 && adc <= 4095;
       })
@@ -91,11 +93,12 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
         id: reading.device_reading_id || reading.id,
         device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: Number(reading.turbidity_value ?? reading.raw_adc),
+        value: useNtu
+          ? normalizeCalibratedNtuValue(reading)
+          : Number(reading.turbidity_value ?? reading.raw_adc),
         water_status: reading.water_status,
       }));
-    return actualPoints;
-  }, [readings, nowMs]);
+  }, [readings, nowMs, latestNtu]);
   const deviceBadgeText = isDirectWifiMode
     ? (wifiApSensorValid ? 'Wi-Fi Connected' : wifiApError || 'Sensor unavailable')
     : activity.isOnline
@@ -158,10 +161,10 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
         <SummaryCard icon="clock" label="Last Reading" value={latest ? new Date(latest.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : loading ? 'Loading' : '--'} badge={latest ? new Date(latest.created_at).toLocaleDateString() : 'No reading'} tone={latest ? 'info' : 'red'} />
       </View>
       <View style={[styles.chartCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
-        <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Turbidity Trend</Text>
+        <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Turbidity Trend ({chartUnit})</Text>
         <Text style={[styles.chartSub, { color: palette.mutedText }]}>
           {isDirectWifiMode
-            ? `${graphReadingAge} raw ADC readings · ${chartData.length} points`
+            ? `${graphReadingAge} sensor readings · ${chartData.length} points`
             : error || (!isBackendConfigured
               ? 'Configure Supabase to connect to sensor data'
               : !activeDeviceId
@@ -185,14 +188,14 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
             <TurbidityChart
               key={activeDeviceId}
               data={chartData}
-              unit="ADC"
-              maxValue={4095}
+              unit={chartUnit}
+              maxValue={chartMaxValue}
               lineColor="#16A34A"
             />
           ) : (
             <Text style={[styles.chartSub, { color: palette.mutedText }]}>
               {isDirectWifiMode
-                ? 'Waiting for raw ADC readings from ESP32-S3...'
+                ? 'Waiting for sensor readings from ESP32...'
                 : loading
                   ? 'Loading recent readings...'
                   : error
@@ -205,7 +208,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
         </View>
       </View>
       <Text style={[styles.chartSub, { color: palette.mutedText, textAlign: 'center', marginHorizontal: 18, marginTop: 10 }]}>
-        The graph shows real 12-bit ADC readings from the physical sensor. NTU is not displayed as measured until a validated calibration is available.
+        
       </Text>
     </ScrollView>
   );
