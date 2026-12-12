@@ -209,7 +209,7 @@ export default function FiltrationCycleSection() {
               deviceId: activeDeviceId,
               isOwner,
               offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
-              keepConnected: bleStatus === 'connected',
+              keepConnected: false,
               latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
             }));
           },
@@ -226,7 +226,7 @@ export default function FiltrationCycleSection() {
   return (
     <Card>
       <View style={styles.headerRow}>
-        <Text style={[styles.title, { color: colors.textStrong }]}>FILTRATION PREDICTOR</Text>
+        <Text style={[styles.title, { color: colors.textStrong }]}>Filtration Cycles</Text>
         {activeCycle ? (
           <Text style={[styles.headerStatus, { color: colors.mutedText }]}>IN PROGRESS</Text>
         ) : null}
