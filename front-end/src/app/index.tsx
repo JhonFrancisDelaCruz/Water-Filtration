@@ -14,7 +14,6 @@ import AboutScreen from '../screens/AboutScreen';
 import StartupScreen from '../screens/StartupScreen';
 import { getColors, ThemeProvider, useTheme } from '../constants/theme';
 import { AquasenseProvider } from '../services/useAquasense';
-import { MqttProvider } from '../services/useMqtt';
 import { DeviceProvider } from '../services/deviceContext';
 
 type Tab = 'monitor' | 'history' | 'alerts' | 'settings';
@@ -26,9 +25,7 @@ export default function Index() {
           <ThemeProvider>
             <ThemedDialogProvider>
               <AquasenseProvider>
-                <MqttProvider>
-                  <ApplicationShell />
-                </MqttProvider>
+                <ApplicationShell />
               </AquasenseProvider>
             </ThemedDialogProvider>
           </ThemeProvider>
