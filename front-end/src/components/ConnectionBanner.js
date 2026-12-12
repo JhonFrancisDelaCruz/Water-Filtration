@@ -14,32 +14,32 @@ export default function ConnectionBanner() {
     connectionMode,
     offlineModeEnabled,
     wifiOnline,
-    bleStatus,
-    bleError,
+    wifiApStatus,
+    wifiApError,
     activeDeviceId,
   } = useAquasense();
 
-  const pill = bleStatus === 'reconnecting'
-    ? { text: 'Bluetooth Reconnecting', tone: 'yellow' }
-    : bleStatus === 'connected'
-    ? { text: 'Bluetooth Connected', tone: dark ? 'green' : 'info' }
-    : connectionMode === 'wifi_online'
-      ? { text: wifiOnline ? 'Wi-Fi Connected' : 'Wi-Fi Online', tone: 'green' }
-      : { text: 'Disconnected', tone: 'red' };
-  const connectionColor = bleStatus === 'connected' || wifiOnline
+  const pill = wifiApStatus === 'connecting'
+    ? { text: 'Connecting to ESP32', tone: 'yellow' }
+    : wifiApStatus === 'connected'
+      ? { text: 'Direct Wi-Fi Connected', tone: dark ? 'green' : 'info' }
+      : connectionMode === 'wifi_online'
+        ? { text: wifiOnline ? 'Cloud Connected' : 'Wi-Fi Online', tone: 'green' }
+        : { text: 'Disconnected', tone: 'red' };
+  const connectionColor = wifiApStatus === 'connected' || wifiOnline
     ? palette.success
-    : bleError
+    : wifiApError
       ? palette.danger
       : palette.neutralText;
 
   const cloudConnected = connectionMode === 'wifi_online' || mqttStatus === 'connected';
-  const modeLabel = offlineModeEnabled && connectionMode !== 'bluetooth_offline'
-    ? 'Offline Mode · Connecting to ESP32'
-    : connectionMode === 'bluetooth_offline'
-      ? 'Offline Mode · ESP32 BLE'
-      : cloudConnected
-        ? 'Online Mode · Wi-Fi / Cloud'
-        : 'Waiting for Connection';
+  const modeLabel = offlineModeEnabled
+    ? connectionMode === 'wifi_ap_offline'
+      ? 'Offline Mode · Direct ESP32 Wi-Fi'
+      : 'Offline Mode · Connecting to ESP32'
+    : cloudConnected
+      ? 'Online Mode · Wi-Fi / Cloud'
+      : 'Waiting for Connection';
 
   if (!activeDeviceId) return null;
 
@@ -49,7 +49,7 @@ export default function ConnectionBanner() {
         <View style={styles.left}>
           <View style={[styles.iconWrap, { backgroundColor: palette.softSurface }]}>
             <Icon
-              name={connectionMode === 'bluetooth_offline' ? 'bluetooth' : connectionMode === 'wifi_online' ? 'wifi' : 'wifiOff'}
+              name="wifi"
               size={16}
               color={connectionColor}
             />
@@ -57,10 +57,10 @@ export default function ConnectionBanner() {
           <View style={{ flex: 1 }}>
             <Text style={[styles.modeTitle, { color: palette.textStrong }]}>{modeLabel}</Text>
             <Text style={[styles.modeSub, { color: palette.mutedText }]}>
-              {offlineModeEnabled && connectionMode !== 'bluetooth_offline'
-                ? 'Waiting for a Bluetooth connection; saved local data remains available'
-                : connectionMode === 'bluetooth_offline'
-                  ? 'Receiving live turbidity directly via BLE'
+              {connectionMode === 'wifi_ap_offline'
+                ? 'Receiving real sensor readings directly from AquaSense. No router or internet required.'
+                : offlineModeEnabled
+                  ? 'Approve the Android Wi-Fi prompt and connect to AquaSense-ESP32.'
                   : cloudConnected
                     ? 'Monitoring via Wi-Fi, MQTT & Supabase'
                     : 'Cloud connection is not confirmed yet; waiting for the network'}
@@ -70,10 +70,9 @@ export default function ConnectionBanner() {
         <StatusPill text={pill.text} tone={pill.tone} />
       </View>
 
-      {(bleError && bleStatus !== 'connected') ? (
-        <Text style={[styles.errorText, { color: palette.danger }]}>{bleError}</Text>
+      {(wifiApError && wifiApStatus !== 'connected') ? (
+        <Text style={[styles.errorText, { color: palette.danger }]}>{wifiApError}</Text>
       ) : null}
-
     </View>
   );
 }
