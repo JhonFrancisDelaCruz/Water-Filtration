@@ -4,7 +4,7 @@ import Button from './Button';
 import Card from './Card';
 import { useThemedDialog } from './ThemedDialog';
 import { getColors, useTheme } from '../constants/theme';
-import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
+import { estimateAdcCycleRecommendation } from '../services/filtrationRecommendation';
 import {
   getFiltrationCycles,
   startFiltrationCycle,
@@ -21,6 +21,13 @@ import {
 import { classifyDataError } from '../services/networkErrors';
 
 const MAX_VISIBLE_STEPS = 5;
+
+function getRawAdc(reading) {
+  const rawValue = reading?.raw_adc ?? reading?.turbidity_value ?? reading?.adc;
+  const adc = rawValue === null || rawValue === undefined || rawValue === ''
+    ? NaN : Number(rawValue);
+  return Number.isInteger(adc) && adc >= 0 && adc <= 4095 ? adc : null;
+}
 
 function getVisibleStepNumbers(totalSteps, focusStep) {
   const total = Math.max(totalSteps || 0, focusStep || 0);
@@ -41,6 +48,7 @@ export default function FiltrationCycleSection() {
     isOwner,
     activeDeviceId,
     activeLatest,
+    sensorCalibration,
   } = useAquasense();
   const { activeDevice } = useDevice();
   const [cycles, setCycles] = useState([]);
@@ -129,21 +137,35 @@ export default function FiltrationCycleSection() {
   const passTarget = Number.isSafeInteger(configuredTarget) && configuredTarget >= 0
     ? configuredTarget
     : null;
-  const remainingPasses = passTarget === null
+  const configuredRemaining = passTarget === null
     ? null
     : calculateRemainingCycles(passTarget, completed.length);
+  const adcRecommendation = estimateAdcCycleRecommendation({
+    deviceId: activeDeviceId,
+    cycles: completed,
+    calibration: sensorCalibration,
+  });
+  const hasSensorEstimate = adcRecommendation.status === 'estimated'
+    || adcRecommendation.status === 'target_reached';
+  const estimatedTarget = hasSensorEstimate ? adcRecommendation.recommendedTotalCycles : null;
+  const displayTarget = estimatedTarget ?? passTarget;
+  const remainingPasses = hasSensorEstimate
+    ? adcRecommendation.estimatedRemainingCycles
+    : configuredRemaining;
   const lastRecordedPass = visibleCycles.reduce((maximum, cycle) => {
     const number = Number(cycle.cycle_number);
     return Number.isSafeInteger(number) && number > maximum ? number : maximum;
   }, 0);
   const nextPassNumber = lastRecordedPass + 1;
-  const targetReached = remainingPasses === 0 && !activeCycle && !hasInvalidActiveCycle;
+  const targetReached = (adcRecommendation.status === 'target_reached'
+    || (estimatedTarget === null && configuredRemaining === 0))
+    && !activeCycle && !hasInvalidActiveCycle;
   const focusStep = activeCycle
     ? activeCycle.cycle_number
     : targetReached
-      ? passTarget
+      ? displayTarget
       : nextPassNumber;
-  const stepNumbers = getVisibleStepNumbers(passTarget, focusStep);
+  const stepNumbers = getVisibleStepNumbers(displayTarget, focusStep);
   const completedPassNumbers = new Set(completed.map((cycle) => cycle.cycle_number));
 
   if (!activeDeviceId) {
@@ -191,7 +213,7 @@ export default function FiltrationCycleSection() {
       isOwner,
       offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
       keepConnected: false,
-      latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
+      latestTurbidity: getRawAdc(activeLatest),
     });
   };
 
@@ -203,14 +225,14 @@ export default function FiltrationCycleSection() {
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Complete Cycle',
+          text: 'Done Cycle',
           onPress: () => {
             void runAction(() => completeFiltrationCycle(activeCycle.id, {
               deviceId: activeDeviceId,
               isOwner,
               offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
               keepConnected: false,
-              latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
+              latestTurbidity: getRawAdc(activeLatest),
             }));
           },
         },
@@ -238,35 +260,39 @@ export default function FiltrationCycleSection() {
             accessibilityLabel={targetReached
               ? 'Target reached'
               : remainingPasses === null
-                ? 'Pass estimate unavailable'
-                : `${remainingPasses} passes remaining to configured target`}
+                ? 'Cycle estimate unavailable'
+                : `${remainingPasses} cycles remaining`}
             style={[
               styles.countValue,
               targetReached && styles.targetReached,
               { color: colors.textStrong },
             ]}
           >
-            {targetReached ? 'Target Reached' : remainingPasses === null ? '—' : remainingPasses}
+            {targetReached ? 'Clear Reference Reached' : remainingPasses === null ? '—' : remainingPasses}
           </Text>
           <Text style={[styles.countLabel, { color: colors.mutedText }]}>
             {targetReached
-              ? 'Configured pass target met'
+              ? 'Captured clear reference reached'
               : remainingPasses === null
                 ? 'Estimate unavailable'
-                : 'passes remaining'}
+                : hasSensorEstimate
+                  ? 'estimated cycles remaining'
+                  : 'configured cycles remaining'}
           </Text>
         </View>
-        {passTarget !== null ? (
+        {displayTarget !== null ? (
           <Text style={[styles.targetLabel, { color: colors.mutedText }]}>
-            {`of ${passTarget} configured`}
+            {`of ${displayTarget} ${hasSensorEstimate ? 'estimated' : 'configured'}`}
           </Text>
         ) : null}
       </View>
 
       <Text style={[styles.explanation, { color: colors.mutedText }]}>
-        {passTarget === null
-          ? 'No pass target is set.'
-          : 'Based on completed manual filtration cycles.'}
+        {hasSensorEstimate
+          ? 'Estimated from completed-cycle ADC readings and your saved clear reference. This is not a water-safety result.'
+          : passTarget !== null
+            ? 'This is a configured cycle count, not a sensor-based prediction.'
+            : adcRecommendation.reason}
       </Text>
 
       <View style={styles.stepper}>
@@ -322,16 +348,16 @@ export default function FiltrationCycleSection() {
         </Text>
         <Text style={[styles.subStatusText, styles.subStatusRight, { color: colors.textStrong }]}>
           {activeCycle
-            ? `Pass ${activeCycle.cycle_number}${passTarget === null ? '' : ` of ${passTarget}`} · in progress`
+            ? `Cycle ${activeCycle.cycle_number}${displayTarget === null ? '' : ` of ${displayTarget}`} · in progress`
             : targetReached
-              ? 'Target reached'
-              : `Next · Pass ${nextPassNumber}`}
+              ? 'Clear reference reached'
+              : `Next · Cycle ${nextPassNumber}`}
         </Text>
       </View>
 
       {activeCycle ? (
         <Text style={[styles.instruction, { color: colors.textStrong }]}>
-          Complete the filtration manually, then tap Complete Cycle.
+          Complete the filtration manually, then tap Done Cycle.
         </Text>
       ) : null}
 
@@ -366,14 +392,12 @@ export default function FiltrationCycleSection() {
       <View style={[styles.divider, { backgroundColor: colors.divider }]} />
       <Button
         title={targetReached
-          ? 'Target Reached'
+          ? 'Clear Reference Reached'
           : visibleBusy
-            ? activeCycle ? 'Completing Pass…' : 'Starting Pass…'
+            ? activeCycle ? 'Saving Cycle…' : 'Starting Cycle…'
             : activeCycle
-              ? `Complete Pass ${activeCycle.cycle_number}`
-              : nextPassNumber === 1
-                ? 'Start Cycle'
-                : `Start Pass ${nextPassNumber}`}
+              ? 'Done Cycle'
+              : 'Start Cycle'}
         loading={visibleBusy}
         onPress={activeCycle
           ? confirmCompletion
