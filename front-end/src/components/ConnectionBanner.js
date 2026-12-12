@@ -1,120 +1,62 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import Button from './Button';
 import Icon from './Icon';
-import StatusPill from './StatusPill';
-import { getColors, shadow, useTheme } from '../constants/theme';
+import { getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
-import { useMqtt } from '../services/useMqtt';
 
 export default function ConnectionBanner() {
   const { dark } = useTheme();
   const palette = getColors(dark);
-  const { status: mqttStatus } = useMqtt();
-  const {
-    connectionMode,
-    offlineModeEnabled,
-    wifiOnline,
-    wifiApStatus,
-    wifiApError,
-    activeDeviceId,
-  } = useAquasense();
-
-  const pill = wifiApStatus === 'connecting'
-    ? { text: 'Connecting to ESP32', tone: 'yellow' }
-    : wifiApStatus === 'connected'
-      ? { text: 'Direct Wi-Fi Connected', tone: dark ? 'green' : 'info' }
-      : connectionMode === 'wifi_online'
-        ? { text: wifiOnline ? 'Cloud Connected' : 'Wi-Fi Online', tone: 'green' }
-        : { text: 'Disconnected', tone: 'red' };
-  const connectionColor = wifiApStatus === 'connected' || wifiOnline
-    ? palette.success
-    : wifiApError
-      ? palette.danger
-      : palette.neutralText;
-
-  const cloudConnected = connectionMode === 'wifi_online' || mqttStatus === 'connected';
-  const modeLabel = offlineModeEnabled
-    ? connectionMode === 'wifi_ap_offline'
-      ? 'Offline Mode · Direct ESP32 Wi-Fi'
-      : 'Offline Mode · Connecting to ESP32'
-    : cloudConnected
-      ? 'Online Mode · Wi-Fi / Cloud'
-      : 'Waiting for Connection';
+  const { activeDeviceId, wifiApStatus, wifiApError, connectWifiAp } = useAquasense();
+  const [connecting, setConnecting] = useState(false);
 
   if (!activeDeviceId) return null;
 
-  return (
-    <View style={[styles.card, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
-      <View style={styles.topRow}>
-        <View style={styles.left}>
-          <View style={[styles.iconWrap, { backgroundColor: palette.softSurface }]}>
-            <Icon
-              name="wifi"
-              size={16}
-              color={connectionColor}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.modeTitle, { color: palette.textStrong }]}>{modeLabel}</Text>
-            <Text style={[styles.modeSub, { color: palette.mutedText }]}>
-              {connectionMode === 'wifi_ap_offline'
-                ? 'Receiving real sensor readings directly from AquaSense. No router or internet required.'
-                : offlineModeEnabled
-                  ? 'Approve the Android Wi-Fi prompt and connect to AquaSense-ESP32.'
-                  : cloudConnected
-                    ? 'Monitoring via Wi-Fi, MQTT & Supabase'
-                    : 'Cloud connection is not confirmed yet; waiting for the network'}
-            </Text>
-          </View>
-        </View>
-        <StatusPill text={pill.text} tone={pill.tone} />
-      </View>
+  const connected = wifiApStatus === 'connected';
+  const connect = async () => {
+    if (connecting) return;
+    setConnecting(true);
+    try { await connectWifiAp(); }
+    catch (error) { console.warn('[Wi-Fi] Connection failed:', error?.message || error); }
+    finally { setConnecting(false); }
+  };
 
-      {(wifiApError && wifiApStatus !== 'connected') ? (
-        <Text style={[styles.errorText, { color: palette.danger }]}>{wifiApError}</Text>
+  return (
+    <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+      <View style={styles.row}>
+        <Icon name="wifi" size={17} color={connected ? palette.success : palette.warning} />
+        <View style={styles.textWrap}>
+          <Text style={[styles.title, { color: palette.textStrong }]}>
+            {connected ? 'ESP32 Connected' : connecting || wifiApStatus === 'connecting' ? 'Connecting to ESP32' : 'ESP32 Disconnected'}
+          </Text>
+          <Text style={[styles.sub, { color: palette.mutedText }]}>
+            {connected ? 'Live sensor readings · Direct Wi-Fi' : wifiApError || 'Connect to AquaSense Wi-Fi to receive live readings.'}
+          </Text>
+        </View>
+        {connected ? <View style={[styles.dot, { backgroundColor: palette.success }]} /> : null}
+      </View>
+      {!connected ? (
+        <Button
+          title={connecting ? 'Connecting…' : 'Connect to ESP32'}
+          icon="wifi"
+          loading={connecting}
+          disabled={connecting}
+          onPress={() => { void connect(); }}
+          height={38}
+          style={styles.button}
+        />
       ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    marginHorizontal: 12,
-    marginBottom: 10,
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  topRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  left: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  iconWrap: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modeTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  modeSub: {
-    fontSize: 10,
-    marginTop: 1,
-  },
-  errorText: {
-    fontSize: 11,
-    marginTop: 8,
-    lineHeight: 15,
-  },
+  card: { marginHorizontal: 12, marginBottom: 10, borderRadius: 14, borderWidth: 1, padding: 12 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  textWrap: { flex: 1 },
+  title: { fontSize: 12, fontWeight: '700' },
+  sub: { fontSize: 10, lineHeight: 15, marginTop: 2 },
+  dot: { width: 9, height: 9, borderRadius: 5 },
+  button: { marginTop: 9 },
 });
