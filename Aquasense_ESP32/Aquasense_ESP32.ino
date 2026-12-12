@@ -526,14 +526,71 @@ void startOfflineAccessPoint() {
   });
 
   offlineHttpServer.on("/api/v1/cycles", HTTP_GET, []() {
-    String body = "{\"active\":";
+    String body = "{\"device_id\":\"" + provisionedDeviceId + "\",\"active\":";
     body += localCycleActive ? "true" : "false";
     body += ",\"cycle_number\":" + String(localCycleNumber);
     body += ",\"status\":\"" + localCycleState + "\"";
     body += ",\"started_at_epoch\":" + String(localCycleStartedEpoch);
     body += ",\"completed_at_epoch\":" + String(localCycleEndedEpoch);
-    body += "}";
+    body += ",\"start_operation_id\":\"" + localCycleLastStartOpId + "\"";
+    body += ",\"end_operation_id\":\"" + localCycleLastEndOpId + "\"}";
     sendOfflineJson(200, body);
+  });
+
+  // Local cycle actions are accepted only over the password-protected ESP32 AP.
+  // The app still enforces signed-in Owner access before sending these commands.
+  offlineHttpServer.on("/api/v1/cycles/action", HTTP_POST, []() {
+    String action = offlineHttpServer.arg("action");
+    String operationId = offlineHttpServer.arg("operation_id");
+    action.trim();
+    operationId.trim();
+    if (!isUuidV4(operationId) ||
+        (action != "start" && action != "complete" && action != "cancel")) {
+      sendOfflineJson(400, "{\"error\":\"invalid_cycle_command\"}");
+      return;
+    }
+
+    if (action == "start") {
+      if (operationId == localCycleLastStartOpId) {
+        sendOfflineJson(200, "{\"success\":true,\"operation_id\":\"" + operationId + "\",\"status\":\"" + localCycleState + "\"}");
+        return;
+      }
+      if (localCycleActive) {
+        sendOfflineJson(409, "{\"error\":\"cycle_already_active\"}");
+        return;
+      }
+      localCycleNumber++;
+      localCycleActive = true;
+      localCycleState = "in_progress";
+      localCycleStartedEpoch = isTimeSynced() ? static_cast<unsigned long>(time(nullptr)) : 0UL;
+      localCycleEndedEpoch = 0;
+      localCycleInitialNtu = -1.0f;
+      localCycleFinalNtu = -1.0f;
+      localCycleLastStartOpId = operationId;
+      localCycleLastEndOpId = "";
+    } else {
+      const String expectedState = action == "complete" ? "completed" : "cancelled";
+      if (operationId == localCycleLastEndOpId && localCycleState == expectedState) {
+        sendOfflineJson(200, "{\"success\":true,\"operation_id\":\"" + operationId + "\",\"status\":\"" + localCycleState + "\"}");
+        return;
+      }
+      if (!localCycleActive) {
+        sendOfflineJson(409, "{\"error\":\"no_active_cycle\"}");
+        return;
+      }
+      localCycleActive = false;
+      localCycleState = expectedState;
+      localCycleEndedEpoch = isTimeSynced() ? static_cast<unsigned long>(time(nullptr)) : 0UL;
+      localCycleLastEndOpId = operationId;
+    }
+
+    saveLocalCycleState();
+    String response = "{\"success\":true,\"device_id\":\"" + provisionedDeviceId + "\",";
+    response += "\"operation_id\":\"" + operationId + "\",\"active\":";
+    response += localCycleActive ? "true" : "false";
+    response += ",\"cycle_number\":" + String(localCycleNumber);
+    response += ",\"status\":\"" + localCycleState + "\"}";
+    sendOfflineJson(200, response);
   });
 
   offlineHttpServer.onNotFound([]() {
