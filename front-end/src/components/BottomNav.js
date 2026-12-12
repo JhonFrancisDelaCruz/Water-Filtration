@@ -12,7 +12,7 @@ const ITEMS = [
 ];
 
 /**
- * @param {{ active?: 'monitor' | 'history' | 'alerts' | 'settings', onChange?: (key: 'home' | 'monitor' | 'history' | 'alerts' | 'settings') => void }} props
+ * @param {{ active?: 'monitor' | 'history' | 'alerts' | 'settings', onChange?: (key: 'monitor' | 'history' | 'alerts' | 'settings') => void }} props
  */
 export default function BottomNav({ active = 'monitor', onChange = () => {} }) {
   const { dark } = useTheme();
