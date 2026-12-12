@@ -170,7 +170,7 @@ export default function SettingsScreen({ onOpenAbout }) {
 
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <Text style={[styles.cardTitle, { color: palette.textStrong }]}>RGB Light & Water Thresholds</Text>
-        <Text style={[styles.description, { color: palette.mutedText }]}>Automatic LED: green for clearer readings, red for muddy readings, and blue for the middle range or sensor standby.</Text>
+        <Text style={[styles.description, { color: palette.mutedText }]}>Automatic LED: green for clearer readings, red for muddy readings, and blue only during standby, provisioning, or when the sensor is unavailable. Between the two thresholds, the last red/green state is held to prevent flicker.</Text>
         <RgbThresholdSettings palette={palette} deviceId={activeDevice?.device_id || activeDevice?.id} />
       </View>
 
