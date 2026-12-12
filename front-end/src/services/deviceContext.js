@@ -530,8 +530,8 @@ export function DeviceProvider({ children }) {
 
   const isAuthenticated = true;
   const offlineModeEnabled = offlineModeState.userId === LOCAL_SCOPE && offlineModeState.enabled;
-  const offlineModeLoading = offlineModeState.userId === userId && offlineModeState.loading;
-  const offlineModeError = offlineModeState.userId === userId ? offlineModeState.error : '';
+  const offlineModeLoading = offlineModeState.userId === LOCAL_SCOPE && offlineModeState.loading;
+  const offlineModeError = offlineModeState.userId === LOCAL_SCOPE ? offlineModeState.error : '';
   const isCurrentUserLoaded = !userId ? loadedUserId === LOCAL_SCOPE : isAuthenticated && isCurrentUserScope(loadedUserId, userId);
   const visibleDevices = isCurrentUserLoaded ? devices : EMPTY_DEVICE_LIST;
   const visibleActiveDeviceId = isCurrentUserLoaded ? activeDeviceId : '';
