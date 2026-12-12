@@ -132,10 +132,20 @@ export function calculateRelativeClarity(rawAdc, calibration) {
 }
 
 export function calculateClarityResult(rawAdc, calibration) {
+  const hasClearReference = calibration?.clear_reference_adc !== null
+    && calibration?.clear_reference_adc !== undefined
+    && calibration?.clear_reference_adc !== '';
+  const hasCloudyReference = calibration?.cloudy_reference_adc !== null
+    && calibration?.cloudy_reference_adc !== undefined
+    && calibration?.cloudy_reference_adc !== '';
+  const hasInvalidReference = (hasClearReference
+      && normalizeAdcValue(calibration.clear_reference_adc) === null)
+    || (hasCloudyReference
+      && normalizeAdcValue(calibration.cloudy_reference_adc) === null);
   const hasCapturedReferences = normalizeAdcValue(calibration?.clear_reference_adc) !== null
     && normalizeAdcValue(calibration?.cloudy_reference_adc) !== null;
   const validation = hasCapturedReferences ? validateSensorCalibration(calibration) : null;
-  if (hasCapturedReferences && !validation?.valid) {
+  if (hasInvalidReference || (hasCapturedReferences && !validation?.valid)) {
     return {
       percentage: null,
       rawPercentage: null,
