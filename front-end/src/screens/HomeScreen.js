@@ -77,7 +77,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
   const latestNtu = normalizeCalibratedNtuValue(latest);
   const chartUnit = latestNtu === null ? 'ADC' : 'NTU';
   const chartMaxValue = latestNtu === null ? 4095 : 3000;
-  const chartData = useMemo(() => {
+  const chartData = (() => {
     if (!nowMs || !readings.length) return [];
     const useNtu = latestNtu !== null;
     return readings
@@ -98,7 +98,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
           : Number(reading.turbidity_value ?? reading.raw_adc),
         water_status: reading.water_status,
       }));
-  }, [readings, nowMs, latestNtu]);
+  })();
   const deviceBadgeText = isDirectWifiMode
     ? (wifiApSensorValid ? 'Wi-Fi Connected' : wifiApError || 'Sensor unavailable')
     : activity.isOnline
