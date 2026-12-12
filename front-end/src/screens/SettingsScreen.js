@@ -49,7 +49,7 @@ function RgbThresholdSettings({ palette, deviceId }) {
   return (
     <View style={{ marginTop: 14 }}>
       <Text style={[styles.description, { color: palette.mutedText }]}>
-        Set the raw sensor ADC points that switch the physical LED. Higher ADC means clearer water on this sensor setup.
+        Set the raw sensor ADC points that switch the physical LED. Higher ADC means clearer water on this sensor setup. Values between the thresholds show blue.
       </Text>
       <View style={[styles.thresholdRow, { borderColor: palette.border }]}>
         <View style={styles.flex}>
@@ -69,7 +69,7 @@ function RgbThresholdSettings({ palette, deviceId }) {
         <Text style={[styles.thresholdValue, { color: palette.textStrong }]}>{clearAdc}</Text>
         <Pressable accessibilityRole="button" onPress={() => adjust(setClearAdc, clearAdc, 25)} style={[styles.stepButton, { borderColor: palette.border }]}><Text style={{ color: palette.text }}>+</Text></Pressable>
       </View>
-      <Text style={[styles.description, { color: palette.mutedText, marginTop: 8 }]}>Blue means the reading is between the two thresholds or the sensor is unavailable.</Text>
+      <Text style={[styles.description, { color: palette.mutedText, marginTop: 8 }]}>Blue means standby, an unavailable sensor, or a reading between the red and green thresholds.</Text>
       <Button title={loadingSettings ? 'Loading…' : 'Load ESP32 settings'} icon="refresh-cw" loading={loadingSettings} disabled={loadingSettings || savingSettings} onPress={() => { void load(); }} style={styles.action} />
       <Button title={savingSettings ? 'Saving…' : 'Save LED thresholds'} icon="save" loading={savingSettings} disabled={savingSettings || loadingSettings || clearAdc - muddyAdc < 50} onPress={() => { void save(); }} style={styles.action} />
       {clearAdc - muddyAdc < 50 ? <Text style={[styles.error, { color: palette.danger }]}>Keep at least 50 ADC counts between thresholds.</Text> : null}
