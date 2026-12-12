@@ -38,14 +38,10 @@ function ApplicationShell() {
   const [tab, setTab] = useState<Tab>('monitor');
   const [startupComplete, setStartupComplete] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [calibrationRequest, setCalibrationRequest] = useState(0);
   const { dark, themeMode } = useTheme();
   const colors = getColors(dark);
 
-  const openCalibrationSettings = () => {
-    setCalibrationRequest((current) => current + 1);
-    setTab('settings');
-  };
+  const openCalibrationSettings = () => setTab('settings');
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -68,7 +64,6 @@ function ApplicationShell() {
               {tab === 'settings' && (
                 <SettingsScreen
                   onOpenAbout={() => setAboutOpen(true)}
-                  openCalibrationRequest={calibrationRequest}
                 />
               )}
               <BottomNav active={tab} onChange={setTab} />
