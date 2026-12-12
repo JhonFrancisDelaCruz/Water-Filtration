@@ -186,7 +186,7 @@ export default function StartupScreen({ onComplete }) {
               },
             ]}
           >
-            <Icon name="droplets" size={38} color={palette.brandText} />
+            <Icon name="droplets" size={66} color={palette.brandText} />
           </Animated.View>
         </View>
         <Animated.Text
@@ -220,16 +220,16 @@ const styles = StyleSheet.create({
   },
   brandGroup: { alignItems: 'center' },
   markStage: {
-    width: 140,
-    height: 120,
+    width: 210,
+    height: 190,
     alignItems: 'center',
     justifyContent: 'center',
   },
   ripple: {
     position: 'absolute',
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+    width: 126,
+    height: 126,
+    borderRadius: 63,
     borderWidth: 1.5,
   },
   fallingDrop: {
@@ -238,9 +238,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   logo: {
-    width: 58,
-    height: 58,
-    borderRadius: 20,
+    width: 104,
+    height: 104,
+    borderRadius: 34,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
