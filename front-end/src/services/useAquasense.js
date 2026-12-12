@@ -93,8 +93,8 @@ function parseBleCyclePayload(raw) {
   if (parts.length < 9) return null;
   const state = parts[1] || 'idle';
   const cycleNumber = Number(parts[2]) || 0;
-  const initialNtu = Number(parts[3]);
-  const finalNtu = Number(parts[4]);
+  const initialAdc = Number(parts[3]);
+  const finalAdc = Number(parts[4]);
   const startedEpoch = Number(parts[5]) || 0;
   const endedEpoch = Number(parts[6]) || 0;
   const operationId = parts[7] || '';
@@ -103,8 +103,8 @@ function parseBleCyclePayload(raw) {
   return {
     state,
     cycleNumber,
-    initialNtu: Number.isFinite(initialNtu) && initialNtu >= 0 && initialNtu <= 3000 ? initialNtu : null,
-    finalNtu: Number.isFinite(finalNtu) && finalNtu >= 0 && finalNtu <= 3000 ? finalNtu : null,
+    initialAdc: Number.isInteger(initialAdc) && initialAdc >= 0 && initialAdc <= 4095 ? initialAdc : null,
+    finalAdc: Number.isInteger(finalAdc) && finalAdc >= 0 && finalAdc <= 4095 ? finalAdc : null,
     startedAt: startedEpoch > 1700000000 ? new Date(startedEpoch * 1000).toISOString() : null,
     endedAt: endedEpoch > 1700000000 ? new Date(endedEpoch * 1000).toISOString() : null,
     operationId,
@@ -792,8 +792,8 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
           type: 'completed',
           device_id: deviceId,
           cycleNumber: parsed.cycleNumber,
-          initialNtu: parsed.initialNtu,
-          finalNtu: parsed.finalNtu,
+          initialAdc: parsed.initialAdc,
+          finalAdc: parsed.finalAdc,
           timestamp: new Date().toISOString(),
           message: `Filtration cycle #${parsed.cycleNumber} completed.`,
         });
@@ -802,7 +802,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
           type: 'started',
           device_id: deviceId,
           cycleNumber: parsed.cycleNumber,
-          initialNtu: parsed.initialNtu,
+          initialAdc: parsed.initialAdc,
           timestamp: new Date().toISOString(),
           message: `Filtration cycle #${parsed.cycleNumber} started.`,
         });
@@ -843,7 +843,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
             started_at: parsed.startedAt || new Date().toISOString(),
             completed_at: null,
             cancelled_at: null,
-            initial_turbidity: parsed.initialNtu,
+            initial_turbidity: parsed.initialAdc,
             final_turbidity: null,
             status: 'in_progress',
             source_mode: 'ble_offline',
@@ -856,7 +856,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
             status: parsed.state,
             completed_at: parsed.state === 'completed' ? (parsed.endedAt || new Date().toISOString()) : existing.completed_at,
             cancelled_at: parsed.state === 'cancelled' ? (parsed.endedAt || new Date().toISOString()) : existing.cancelled_at,
-            final_turbidity: parsed.state === 'completed' ? (parsed.finalNtu ?? existing.final_turbidity) : existing.final_turbidity,
+            final_turbidity: parsed.state === 'completed' ? (parsed.finalAdc ?? existing.final_turbidity) : existing.final_turbidity,
             completion_operation_id: parsed.state === 'completed' ? (parsed.operationId || existing.completion_operation_id) : existing.completion_operation_id,
             cancellation_operation_id: parsed.state === 'cancelled' ? (parsed.operationId || existing.cancellation_operation_id) : existing.cancellation_operation_id,
             synced: false,
