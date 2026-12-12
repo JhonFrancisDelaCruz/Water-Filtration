@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import TurbidityChart from '../components/TurbidityChart';
+import NoDeviceState from '../components/NoDeviceState';
 import { useSafeTopInset } from '../components/Header';
 import { getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
