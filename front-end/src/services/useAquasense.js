@@ -44,7 +44,6 @@ import {
   markOfflineCyclesSynced,
   markOfflineAlertsSynced,
   markOfflineReadingsSynced,
-  cacheCloudReadings,
   saveOfflineAlert,
   saveOfflineReading,
   saveLastKnownDeviceOnline,
@@ -295,18 +294,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         ...next,
         readings,
       });
-      void cacheCloudReadings(deviceId, readings)
-        .then(() => {
-          if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
-            void reloadLocalCounts();
-          }
-        })
-        .catch((cacheError) => {
-          if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
-            setSyncStatus('error');
-            setSyncError(`Could not cache cloud sensor readings: ${cacheError?.message || 'storage error'}`);
-          }
-        });
       setLastSyncedAt(new Date());
       lastSyncedDeviceIdRef.current = deviceId;
       errorDeviceIdRef.current = deviceId;
