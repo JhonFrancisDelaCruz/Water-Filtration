@@ -77,17 +77,17 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
     };
   }, []);
 
+  const ntuValue = normalizeCalibratedNtuValue(latest);
+  const chartUnit = ntuValue === null ? 'ADC' : 'NTU';
+  const chartMaxValue = ntuValue === null ? 4095 : 3000;
   const chartData = useMemo(() => {
     if (!nowMs || !readings.length) return [];
-
-    const actualPoints = readings
+    const useNtu = ntuValue !== null;
+    return readings
       .filter((reading) => {
         const timestamp = Date.parse(reading.created_at);
-        return Number.isFinite(timestamp)
-          && isValidSensorReading(reading, nowMs)
-          && timestamp <= nowMs + 60000;
-      })
-      .filter((reading) => {
+        if (!Number.isFinite(timestamp) || !isValidSensorReading(reading, nowMs) || timestamp > nowMs + 60000) return false;
+        if (useNtu) return normalizeCalibratedNtuValue(reading) !== null;
         const adc = Number(reading.turbidity_value ?? reading.raw_adc);
         return Number.isInteger(adc) && adc >= 0 && adc <= 4095;
       })
@@ -96,21 +96,15 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
         id: reading.device_reading_id || reading.id,
         device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: Number(reading.turbidity_value ?? reading.raw_adc),
+        value: useNtu ? normalizeCalibratedNtuValue(reading) : Number(reading.turbidity_value ?? reading.raw_adc),
         water_status: reading.water_status,
       }));
-    return actualPoints;
-  }, [nowMs, readings]);
-
-  const ntuValue = normalizeCalibratedNtuValue(latest);
+  }, [nowMs, readings, ntuValue]);
   // Realtime may be connected before the snapshot poll has refreshed device.last_seen.
   // Treat the cloud as online when either the snapshot API or Realtime is connected;
   // device activity is shown separately by the sensor status badge.
-  const isCloudOnline = !offlineModeEnabled
-    && (connectionMode === 'wifi_online' || mqttStatus === 'connected');
-  const measurementStatus = ntuValue === null
-    ? 'Not calibrated'
-    : 'NTU available · accuracy unverified';
+  const isCloudOnline = wifiApStatus === 'connected';
+
 
   const retryReading = async () => {
     if (retrying) return;
@@ -133,7 +127,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
           <View style={styles.headerText}>
             <Text style={[styles.headerTitle, { color: palette.textStrong }]}>Monitoring</Text>
             <Text style={[styles.headerSubtitle, { color: palette.mutedText }]}>
-              Register a device to begin monitoring
+              Connect to your ESP32 to begin
             </Text>
           </View>
         </View>
@@ -172,7 +166,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
               { backgroundColor: isCloudOnline ? palette.success : palette.inactive },
             ]} />
             <Text style={[styles.modeText, { color: isCloudOnline ? palette.success : palette.neutralText }]}>
-              {offlineModeEnabled ? 'Offline Mode' : isCloudOnline ? 'Online Mode' : loading ? 'Connecting…' : 'Waiting for Connection'}
+              {wifiApStatus === 'connected' ? 'Connected' : loading ? 'Connecting…' : 'Not connected'}
             </Text>
           </View>
         </View>
@@ -184,20 +178,20 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
         <View style={styles.titleRow}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.cardTitle, { color: palette.textStrong }]}>
-              {useCachedData ? 'Raw ADC Signal' : 'Live Raw ADC Signal'}
+              {`Turbidity Trend (${chartUnit})`}
             </Text>
 
             <Text style={[styles.cardSub, { color: palette.mutedText }]}>
               {isDirectWifiMode
-                ? `Direct Wi-Fi ADC readings · ${chartData.length} points`
+                ? `Live readings · ${chartData.length} points`
                 : useCachedData
-                    ? `Cached ADC readings · ${chartData.length} points`
+                    ? `Saved readings · ${chartData.length} points`
                 : error ||
                   (!isBackendConfigured
                     ? 'Configure Supabase to identify sensor data.'
                     : !activeDeviceId
                       ? 'Select an authorized device to view sensor data.'
-                      : `Relative NTU · ${chartData.length} points`)}
+                      : `${chartData.length} readings`)}
             </Text>
           </View>
 
@@ -227,23 +221,23 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
             <TurbidityChart
               key={activeDeviceId}
               data={chartData}
-              unit="ADC"
-              maxValue={4095}
+              unit={chartUnit}
+              maxValue={chartMaxValue}
             />
           ) : (
             <Text style={[styles.cardSub, styles.empty, { color: palette.mutedText }]}>
               {isDirectWifiMode
-                ? 'Waiting for ESP32 Wi-Fi ADC readings...'
+                ? 'Waiting for sensor readings from ESP32...'
                 : useCachedData
-                  ? 'No cached ADC readings are available.'
+                  ? 'No saved readings are available yet.'
                 : loading
                   ? 'Loading recent sensor readings...'
                   : error
                     ? 'Could not load recent readings.'
                     : !isBackendConfigured
-                      ? 'Configure Supabase to view live sensor readings.'
+                      ? 'Connect to ESP32 to view live readings.'
                       : !activeDeviceId
-                        ? 'Select an authorized device to view live sensor readings.'
+                        ? 'Connect to ESP32 to view live readings.'
                         : 'No NTU readings are available yet.'}
             </Text>
           )}
