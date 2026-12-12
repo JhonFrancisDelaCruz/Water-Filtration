@@ -261,6 +261,11 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   ), []);
 
   const refresh = useCallback(async () => {
+    if (offlineModeEnabled) {
+      setLoading(false);
+      setError('');
+      return;
+    }
     if (!isBackendConfigured) {
       backendDeviceIdRef.current = '';
       setBackendStatus('unconfigured');
@@ -325,7 +330,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
           && activeDeviceIdRef.current === deviceId
           && requestEpoch.current.isCurrent(requestId)) setLoading(false);
     }
-  }, [activeDeviceId, deviceLoading, reloadLocalCounts, setScopedBackendStatus]);
+  }, [activeDeviceId, deviceLoading, offlineModeEnabled, reloadLocalCounts, setScopedBackendStatus]);
 
   const clearLiveSensorReadings = useCallback((deviceId) => {
     if (!isCurrentDevice(deviceId)) return;
@@ -1369,12 +1374,12 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     const intervalMs = wifiApStatus === 'connected' ? 4000 : 15000;
     const timer = setInterval(() => {
       setNowMs(Date.now());
-      if (isOwner && unsyncedCount > 0 && isBackendConfigured) {
+      if (!offlineModeEnabled && isOwner && unsyncedCount > 0 && isBackendConfigured) {
         void syncOfflineData({ silent: true });
       }
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [wifiApStatus, isOwner, syncOfflineData, unsyncedCount]);
+  }, [wifiApStatus, offlineModeEnabled, isOwner, syncOfflineData, unsyncedCount]);
 
   // Recheck the direct ESP32 Wi-Fi link when the app returns to the foreground.
   useEffect(() => {
@@ -1390,8 +1395,8 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
             }
           });
         }
-        void refresh();
-        if (isOwner && unsyncedCount > 0) {
+        if (!offlineModeEnabled) void refresh();
+        if (!offlineModeEnabled && isOwner && unsyncedCount > 0) {
           void syncOfflineData({ silent: true });
         }
       }
@@ -1402,13 +1407,13 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   // Existing Supabase polling + realtime subscription.
   useEffect(() => {
     let active = true;
-    const initial = setTimeout(() => { void refresh(); }, 0);
-    const timer = setInterval(() => { void refresh(); }, refreshMs);
-    if (!activeDeviceId || !supabase) {
+    const initial = offlineModeEnabled ? null : setTimeout(() => { void refresh(); }, 0);
+    const timer = offlineModeEnabled ? null : setInterval(() => { void refresh(); }, refreshMs);
+    if (offlineModeEnabled || !activeDeviceId || !supabase) {
       return () => {
         active = false;
-        clearTimeout(initial);
-        clearInterval(timer);
+        if (initial) clearTimeout(initial);
+        if (timer) clearInterval(timer);
       };
     }
 
@@ -1456,8 +1461,8 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
     return () => {
       active = false;
-      clearTimeout(initial);
-      clearInterval(timer);
+      if (initial) clearTimeout(initial);
+      if (timer) clearInterval(timer);
       if (channel) void supabase.removeChannel(channel);
     };
   }, [activeDeviceId, refresh, refreshMs, reloadLocalCounts, setScopedBackendStatus]);
@@ -1491,9 +1496,11 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     activeDeviceId
     && bleStatus === 'connected'
   );
-  const effectiveBackendStatus = !isBackendConfigured
-    ? 'unconfigured'
-    : activeDeviceId ? backendStatus : 'unselected';
+  const effectiveBackendStatus = offlineModeEnabled
+    ? 'offline'
+    : !isBackendConfigured
+      ? 'unconfigured'
+      : activeDeviceId ? backendStatus : 'unselected';
   const visibleLoading = deviceLoading || Boolean(activeDeviceId && loading);
   const visibleError = deviceSelectionError || error;
   const visibleSyncStatus = activeDeviceId ? syncStatus : 'idle';
@@ -1505,10 +1512,10 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
   // Trigger sync as soon as Supabase transitions to connected and there are unsynced offline records.
   useEffect(() => {
-    if (!isOwner || effectiveBackendStatus !== 'connected' || visibleUnsyncedCount <= 0) return undefined;
+    if (offlineModeEnabled || !isOwner || effectiveBackendStatus !== 'connected' || visibleUnsyncedCount <= 0) return undefined;
     const timer = setTimeout(() => { void syncOfflineData({ silent: true }); }, 0);
     return () => clearTimeout(timer);
-  }, [effectiveBackendStatus, isOwner, syncOfflineData, visibleUnsyncedCount]);
+  }, [effectiveBackendStatus, isOwner, offlineModeEnabled, syncOfflineData, visibleUnsyncedCount]);
 
   const cloudReadings = useMemo(
     () => mergeSensorReadings(
