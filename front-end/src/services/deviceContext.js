@@ -11,7 +11,6 @@ import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from './supabase';
 import { connectToAquaSenseWifi, disconnectAquaSenseWifi } from './esp32Wifi';
-import { useAuth } from './auth';
 import {
   clearVerifiedOfflineDevice,
   getVerifiedOfflineDevice,
@@ -58,15 +57,15 @@ const EMPTY_DEVICE_LIST = [];
 
 export function DeviceProvider({ children }) {
   // Direct ESP32 Wi-Fi mode does not require an account.
-  const { isOffline } = useAuth();
+  const isOffline = true;
   const userId = '';
   const accessToken = '';
   const [devices, setDevices] = useState([]);
   const [activeDeviceId, setActiveDeviceId] = useState('');
   const [ownershipOffline, setOwnershipOffline] = useState(false);
-  const [loading, setLoading] = useState(Boolean(supabase));
+  const [loading, setLoading] = useState(false);
   const [loadedUserId, setLoadedUserId] = useState('');
-  const [assignmentStatus, setAssignmentStatus] = useState(supabase ? 'loading' : 'unavailable');
+  const [assignmentStatus, setAssignmentStatus] = useState('unavailable');
   const [offlineModeState, setOfflineModeState] = useState({
     userId: '',
     enabled: false,
