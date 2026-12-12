@@ -68,7 +68,7 @@ function ApplicationShell() {
             </View>
           ) : (
             <>
-                  {tab === 'monitor' && <MonitorScreen onOpenCalibration={openCalibrationSettings} />}
+              {tab === 'monitor' && <MonitorScreen onOpenCalibration={openCalibrationSettings} />}
               {tab === 'history' && <HistoryScreen />}
               {tab === 'alerts' && <AlertsScreen />}
               {tab === 'settings' && (
