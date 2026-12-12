@@ -8,7 +8,7 @@ import { getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useDevice } from '../services/deviceContext';
 
-export default function SettingsScreen({ onOpenAbout, openCalibrationRequest = 0 }) {
+export default function SettingsScreen({ onOpenAbout }) {
   const { dark, themeMode, setThemeMode } = useTheme();
   const palette = getColors(dark);
   const topInset = useSafeTopInset();
@@ -17,7 +17,6 @@ export default function SettingsScreen({ onOpenAbout, openCalibrationRequest = 0
     wifiApStatus,
     wifiApError,
     connectWifiAp,
-    activeLatest,
     sensorCalibrationError,
   } = useAquasense();
   const [connecting, setConnecting] = useState(false);
@@ -88,9 +87,9 @@ export default function SettingsScreen({ onOpenAbout, openCalibrationRequest = 0
       </View>
 
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Sensor Calibration</Text>
+        <Text style={[styles.cardTitle, { color: palette.textStrong }]}>NTU Reading</Text>
         <Text style={[styles.description, { color: palette.mutedText }]}>
-          Set clear and cloudy reference readings. NTU is shown only when the sensor has a valid NTU calibration.
+          Live NTU value from the ESP32.
         </Text>
         {sensorCalibrationError ? (
           <Text style={[styles.error, { color: palette.danger }]}>{sensorCalibrationError}</Text>
