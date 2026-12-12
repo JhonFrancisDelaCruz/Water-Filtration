@@ -12,17 +12,17 @@ import { getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
 import { isBackendConfigured } from '../services/supabase';
-import { normalizeCalibratedNtuValue, normalizeNtuValue } from '../services/ntuMeasurements';
+import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 import {
   isSensorReadingStale,
   isValidSensorReading,
   mergeSensorReadings,
   selectLatestSensorReading,
 } from '../services/sensorReadings';
-function sensorState(latest, isFresh, isBleMode, bleSensorValid, bleSensorFault, nowMs) {
-  if (isBleMode && !bleSensorValid && bleSensorFault) return bleSensorFault;
+function sensorState(latest, isFresh, isDirectWifiMode, wifiSensorValid, wifiError, nowMs) {
+  if (isDirectWifiMode && !wifiSensorValid && wifiError) return 'Sensor unavailable';
   if (!latest) return 'Waiting for sensor data';
-  if (isBleMode && !isFresh) return 'Notifications stale';
+  if (isDirectWifiMode && !isFresh) return 'Connection stale';
   if (isSensorReadingStale(latest, nowMs)) return 'Stale reading';
   return isFresh ? 'Connected' : 'Device Offline';
 }
@@ -37,8 +37,8 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
     connectionMode,
     offlineModeEnabled,
     wifiOnline,
-    bleSensorValid,
-    bleSensorFault,
+    wifiApSensorValid,
+    wifiApError,
     loading,
     error,
     activeDeviceId,
@@ -48,22 +48,22 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
   const [nowMs, setNowMs] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const currentTimeMs = nowMs;
-  const isBleMode = connectionMode === 'bluetooth_offline';
+  const isDirectWifiMode = connectionMode === 'wifi_ap_offline';
   const useCachedData = offlineModeEnabled || (connectionMode !== 'wifi_online' && mqttStatus !== 'connected');
   const readings = useMemo(() => {
     if (!activeDeviceId) return [];
-    if (isBleMode || offlineModeEnabled) return storedReadings;
+    if (isDirectWifiMode || offlineModeEnabled) return storedReadings;
     return mergeSensorReadings(storedReadings, mqttReadings);
-  }, [activeDeviceId, isBleMode, offlineModeEnabled, storedReadings, mqttReadings]);
+  }, [activeDeviceId, isDirectWifiMode, offlineModeEnabled, storedReadings, mqttReadings]);
   const latest = activeDeviceId
     ? selectLatestSensorReading(readings, currentTimeMs)
     : null;
   const sensor = sensorState(
     latest,
     activity.isOnline,
-    isBleMode,
-    bleSensorValid,
-    bleSensorFault,
+    isDirectWifiMode,
+    wifiApSensorValid,
+    wifiApError,
     currentTimeMs,
   );
 
@@ -87,13 +87,16 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
           && isValidSensorReading(reading, nowMs)
           && timestamp <= nowMs + 60000;
       })
-      .filter((reading) => normalizeNtuValue(reading.ntu_value) !== null)
+      .filter((reading) => {
+        const adc = Number(reading.turbidity_value ?? reading.raw_adc);
+        return Number.isInteger(adc) && adc >= 0 && adc <= 4095;
+      })
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
       .map((reading) => ({
         id: reading.device_reading_id || reading.id,
         device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: normalizeNtuValue(reading.ntu_value),
+        value: Number(reading.turbidity_value ?? reading.raw_adc),
         water_status: reading.water_status,
       }));
     return actualPoints;
@@ -106,8 +109,8 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
   const isCloudOnline = !offlineModeEnabled
     && (connectionMode === 'wifi_online' || mqttStatus === 'connected');
   const measurementStatus = ntuValue === null
-    ? 'Calibration required'
-    : 'Firmware-reported NTU · accuracy unverified';
+    ? 'Not calibrated'
+    : 'NTU available · accuracy unverified';
 
   const retryReading = async () => {
     if (retrying) return;
@@ -153,9 +156,11 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
           <View style={styles.headerText}>
             <Text style={[styles.headerTitle, { color: palette.textStrong }]}>Monitoring</Text>
             <Text style={[styles.headerSubtitle, { color: palette.mutedText }]}>
-              {useCachedData && !isBleMode
-                ? 'Cached sensor readings and device status'
-                : 'Live turbidity and device status'}
+              {isDirectWifiMode
+                ? 'Live readings from ESP32 direct Wi-Fi'
+                : useCachedData
+                  ? 'Cached sensor readings and device status'
+                  : 'Live sensor readings and device status'}
             </Text>
           </View>
           <View style={[
@@ -179,14 +184,14 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
         <View style={styles.titleRow}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.cardTitle, { color: palette.textStrong }]}>
-              {useCachedData && !isBleMode ? 'Cached NTU' : 'Live NTU'}
+              {useCachedData ? 'Raw ADC Signal' : 'Live Raw ADC Signal'}
             </Text>
 
             <Text style={[styles.cardSub, { color: palette.mutedText }]}>
-              {isBleMode
-                ? `Bluetooth NTU readings · ${chartData.length} points`
+              {isDirectWifiMode
+                ? `Direct Wi-Fi ADC readings · ${chartData.length} points`
                 : useCachedData
-                    ? `Cached NTU readings · ${chartData.length} points`
+                    ? `Cached ADC readings · ${chartData.length} points`
                 : error ||
                   (!isBackendConfigured
                     ? 'Configure Supabase to identify sensor data.'
@@ -198,13 +203,13 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
 
           <Badge
             text={sensor}
-            tone={sensor === 'Stale reading'
+            tone={sensor === 'Stale reading' || sensor === 'Connection stale'
               ? 'yellow'
-              : (isBleMode && bleSensorValid) || activity.isOnline ? 'green' : (isBleMode && bleSensorFault) ? 'yellow' : latest ? 'red' : 'info'}
+              : (isDirectWifiMode && wifiApSensorValid) || activity.isOnline ? 'green' : (isDirectWifiMode && wifiApError) ? 'yellow' : latest ? 'red' : 'info'}
             style={styles.liveBadge}
           />
         </View>
-        {error && !isBleMode ? (
+        {error && !isDirectWifiMode ? (
           <Button
             title="Retry sensor data"
             icon="refresh"
@@ -222,15 +227,15 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
             <TurbidityChart
               key={activeDeviceId}
               data={chartData}
-              unit="NTU"
-              maxValue={3000}
+              unit="ADC"
+              maxValue={4095}
             />
           ) : (
             <Text style={[styles.cardSub, styles.empty, { color: palette.mutedText }]}>
-              {isBleMode
-                ? 'Listening for Bluetooth sensor readings...'
+              {isDirectWifiMode
+                ? 'Waiting for ESP32 Wi-Fi ADC readings...'
                 : useCachedData
-                  ? 'No cached NTU readings are available.'
+                  ? 'No cached ADC readings are available.'
                 : loading
                   ? 'Loading recent sensor readings...'
                   : error
@@ -251,7 +256,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
 
       <View style={styles.twoColumnRow}>
         <View style={[styles.infoCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
-          <Text style={[styles.infoCardLabel, { color: palette.mutedText }]}>NTU status</Text>
+          <Text style={[styles.infoCardLabel, { color: palette.mutedText }]}>NTU calibration</Text>
           <Text style={[
             styles.infoCardValue,
             {
@@ -263,7 +268,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
             {measurementStatus}
           </Text>
           <Text style={[styles.infoCardSub, { color: palette.mutedText }]}>
-            {ntuValue === null ? 'The device has not reported a calibrated NTU status.' : 'Reference-solution accuracy is unverified.'}
+            {ntuValue === null ? 'Raw ADC is available; no NTU measurement is claimed.' : 'Reference-solution accuracy is unverified.'}
           </Text>
         </View>
         <View style={[styles.infoCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
