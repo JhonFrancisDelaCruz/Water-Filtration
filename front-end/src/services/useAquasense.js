@@ -638,26 +638,21 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     setCycleNotification(null);
   }, []);
 
-  // A dropped BLE connection must switch Offline Mode off instead of leaving
-  // its control enabled or silently trying to reconnect in the background.
-  const disableOfflineModeAfterBleLoss = useCallback(async (reason = 'Bluetooth connection was lost. Offline Mode has been turned off.') => {
+  // BLE is no longer the Offline Mode transport. A legacy BLE disconnect must
+  // never switch off the direct Wi-Fi Offline Mode preference.
+  const disableOfflineModeAfterBleLoss = useCallback(async (reason = 'Bluetooth connection was lost.') => {
     manualBleDisconnect.current = true;
     bleAutoReconnectRef.current = false;
     reconnectAttemptsRef.current = 0;
     clearReconnectTimer();
     bleBoundDeviceIdRef.current = '';
     await cleanupBleSubscriptions();
-    try {
-      if (offlineModeEnabled) await setOfflineModeEnabled(false);
-    } catch (storageError) {
-      console.warn('[BLE] Could not turn off Offline Mode after disconnect:', storageError?.message || storageError);
-    }
     if (mountedRef.current) {
       setBleStatus('disconnected');
       resetLiveBleReadings();
       setBleError(reason);
     }
-  }, [cleanupBleSubscriptions, clearReconnectTimer, offlineModeEnabled, resetLiveBleReadings, setOfflineModeEnabled]);
+  }, [cleanupBleSubscriptions, clearReconnectTimer, resetLiveBleReadings]);
 
 
   useEffect(() => {
@@ -1244,6 +1239,10 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   useEffect(() => {
     const deviceId = activeDeviceId;
     requestEpoch.current.invalidate();
+    void disconnectWifiAp();
+    setWifiApReadings([]);
+    setWifiApLastReceivedAt(null);
+    setWifiApCycleState(null);
     bleBoundDeviceIdRef.current = '';
     syncDeviceIdRef.current = deviceId;
     previousDeviceOnlineRef.current = null;
@@ -1271,6 +1270,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       setLoading(Boolean(deviceId || deviceLoading));
       setBleStatus('disconnected');
       setBleError('');
+      setWifiApStatus('disconnected');
+      setWifiApError('');
+      setWifiApSensorValid(false);
       resetLiveBleReadings();
       setOfflineReadings([]);
       setOfflineAlerts([]);
@@ -1304,6 +1306,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     cleanupBleSubscriptions,
     reloadLocalCounts,
     resetLiveBleReadings,
+    disconnectWifiAp,
   ]);
 
   // Clean up BLE and asynchronous work when the provider unmounts.
@@ -1321,8 +1324,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       bleAdapterSubRef.current = null;
       bleAdapterPoweredOnRef.current = false;
       void disconnectDevice().catch(() => {});
+      void disconnectWifiAp();
     };
-  }, [cleanupBleSubscriptions, clearReconnectTimer]);
+  }, [cleanupBleSubscriptions, clearReconnectTimer, disconnectWifiAp]);
 
   // Listen for unexpected BLE disconnections and schedule bounded auto-reconnection.
   useEffect(() => {
@@ -1360,7 +1364,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
   // Periodic clock tick for freshness calculations + automatic sync checks when unsynced records exist.
   useEffect(() => {
-    const intervalMs = bleStatus === 'connected' ? 4000 : 15000;
+    const intervalMs = wifiApStatus === 'connected' ? 4000 : 15000;
     const timer = setInterval(() => {
       setNowMs(Date.now());
       if (isOwner && unsyncedCount > 0 && isBackendConfigured) {
@@ -1368,15 +1372,22 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       }
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [bleStatus, isOwner, syncOfflineData, unsyncedCount]);
+  }, [wifiApStatus, isOwner, syncOfflineData, unsyncedCount]);
 
-  // Reconcile BLE & sync when app returns to foreground.
+  // Recheck the direct ESP32 Wi-Fi link when the app returns to the foreground.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         setNowMs(Date.now());
-        if (bleStatus === 'connected' && !isBleConnected()) {
-          void disableOfflineModeAfterBleLoss('Bluetooth connection was closed while the app was in the background. Offline Mode has been turned off.');
+        if (offlineModeEnabled && wifiApStatus === 'connected') {
+          void isAquaSenseWifiConnected().then((connected) => {
+            if (!connected) {
+              setWifiApStatus('error');
+              setWifiApError('The direct ESP32 Wi-Fi connection was closed while AquaSense was in the background.');
+              void disconnectWifiAp();
+              void setOfflineModeEnabled(false).catch(() => {});
+            }
+          });
         }
         void refresh();
         if (isOwner && unsyncedCount > 0) {
@@ -1385,7 +1396,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       }
     });
     return () => sub.remove();
-  }, [bleStatus, disableOfflineModeAfterBleLoss, isOwner, refresh, syncOfflineData, unsyncedCount]);
+  }, [disconnectWifiAp, isOwner, offlineModeEnabled, refresh, setOfflineModeEnabled, syncOfflineData, unsyncedCount, wifiApStatus]);
 
   // Existing Supabase polling + realtime subscription.
   useEffect(() => {
@@ -1563,14 +1574,14 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       .catch((storageError) => console.warn('[Alerts] Could not save device status:', storageError));
   }, [activeDeviceId, deviceIsOnline, deviceOnlineKnown, deviceStatusReady, reloadLocalCounts]);
 
-  const deviceConnectionStatus = bleActiveForDevice
-    ? 'ble_connected'
+  const deviceConnectionStatus = wifiApStatus === 'connected'
+    ? 'wifi_ap_connected'
     : wifiOnline
       ? 'cloud_online'
       : 'offline';
 
   const sensorStatus = connectionMode === 'wifi_ap_offline'
-    ? (wifiApSensorValid ? 'valid' : 'invalid')
+    ? (wifiApSensorValid ? 'uncalibrated' : 'invalid')
     : connectionMode === 'bluetooth_offline'
     ? (bleSensorValid
         ? (activeLatest?.water_status === 'Uncalibrated'
@@ -1604,11 +1615,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     ? 'synchronizing'
     : effectiveBackendStatus;
 
-  const suggestBluetooth = Boolean(activeDeviceId)
-    && !visibleLoading
-    && bleStatus === 'disconnected'
-    && !suggestionDismissed
-    && (effectiveBackendStatus === 'disconnected' || !cloudActivity.isOnline);
+  const suggestBluetooth = false;
 
   const value = useMemo(() => ({
     ...scopedSnapshot,
