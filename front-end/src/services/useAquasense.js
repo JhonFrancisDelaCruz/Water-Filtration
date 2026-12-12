@@ -73,13 +73,19 @@ import {
 import { mergeSensorReadings } from './sensorReadings';
 import { parseBleTurbidityPayload } from './bleTurbidityPayload';
 import { getBleReconnectDelay, getBleReconnectStatus } from './bleConnectionPolicy';
-import { normalizeCalibratedNtuValue } from './ntuMeasurements';
 import { classifyDataError } from './networkErrors';
 import { getSensorAlertTransition } from './sensorAlertLifecycle';
 import { connectToAquaSenseWifi, disconnectAquaSenseWifi, getAquaSenseWifiJson, isAquaSenseWifiConnected, withAquaSenseCloudNetwork } from './esp32Wifi';
 
 const AquasenseContext = createContext(null);
 const MAX_READINGS_IN_MEMORY = 200;
+
+function hasValidRawAdc(reading) {
+  const rawValue = reading?.raw_adc ?? reading?.turbidity_value ?? reading?.adc;
+  if (rawValue === null || rawValue === undefined || rawValue === '') return false;
+  const adc = Number(rawValue);
+  return Number.isInteger(adc) && adc >= 0 && adc <= 4095;
+}
 
 function parseBleCyclePayload(raw) {
   if (!raw || typeof raw !== 'string' || !raw.startsWith('C|')) return null;
@@ -1656,21 +1662,14 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       : 'offline';
 
   const sensorStatus = connectionMode === 'wifi_ap_offline'
-    ? (wifiApSensorValid ? 'uncalibrated' : 'invalid')
+    ? (wifiApSensorValid ? 'valid' : 'invalid')
     : connectionMode === 'bluetooth_offline'
-    ? (bleSensorValid
-        ? (activeLatest?.water_status === 'Uncalibrated'
-          && normalizeCalibratedNtuValue(activeLatest) === null ? 'uncalibrated' : 'valid')
-        : (bleSensorFault ? bleSensorFault.toLowerCase().replace(/\s+/g, '_') : 'invalid'))
-    : (activeLatest
-        ? (activeLatest.water_status === 'Uncalibrated'
-          && normalizeCalibratedNtuValue(activeLatest) === null ? 'uncalibrated' : 'valid')
-        : 'waiting');
+      ? (bleSensorValid ? 'valid' : (bleSensorFault ? bleSensorFault.toLowerCase().replace(/\s+/g, '_') : 'invalid'))
+      : (activeLatest ? (hasValidRawAdc(activeLatest) ? 'valid' : 'invalid') : 'waiting');
 
   useEffect(() => {
     if (connectionMode !== 'wifi_online' || !activeDeviceId || !activeLatest) return;
-    const uncalibrated = activeLatest?.water_status === 'Uncalibrated'
-      && normalizeCalibratedNtuValue(activeLatest) === null;
+    const uncalibrated = !hasValidRawAdc(activeLatest);
     const nextSensorAlertState = uncalibrated ? 'uncalibrated' : 'valid';
     const alertTransition = getSensorAlertTransition(sensorAlertStateRef.current, nextSensorAlertState);
     sensorAlertStateRef.current = alertTransition.nextState;
