@@ -18,7 +18,7 @@ function getNativeWifiModule() {
 }
 
 async function requestNearbyWifiPermission() {
-  if (Platform.OS !== 'android' || Number(Platform.Version) < 33) return;
+  if (Platform.OS !== 'android') return;
   const permission = Number(Platform.Version) >= 33
     ? 'android.permission.NEARBY_WIFI_DEVICES'
     : PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION;
