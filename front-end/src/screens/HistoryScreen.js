@@ -5,7 +5,6 @@ import NoDeviceState from '../components/NoDeviceState';
 import { useSafeTopInset } from '../components/Header';
 import { getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
-import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 
 const RANGES = [
   { key: 'today', label: 'Today', days: 1 },
@@ -15,9 +14,9 @@ const RANGES = [
 ];
 
 function displayValue(reading) {
-  const ntu = normalizeCalibratedNtuValue(reading);
-  if (ntu !== null) return `${ntu.toFixed(1)} NTU`;
-  const adc = Number(reading?.turbidity_value ?? reading?.raw_adc);
+  const rawValue = reading?.raw_adc ?? reading?.turbidity_value ?? reading?.adc;
+  const adc = rawValue === null || rawValue === undefined || rawValue === ''
+    ? NaN : Number(rawValue);
   return Number.isInteger(adc) && adc >= 0 && adc <= 4095 ? `${adc} ADC` : '--';
 }
 
@@ -53,23 +52,20 @@ export default function HistoryScreen() {
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   }, [offlineReadings, range, nowMs]);
 
-  const latest = readings[0] || null;
-  const useNtu = normalizeCalibratedNtuValue(latest) !== null;
   const chartData = useMemo(() => readings
-    .filter((reading) => {
-      if (useNtu) return normalizeCalibratedNtuValue(reading) !== null;
-      const adc = Number(reading.turbidity_value ?? reading.raw_adc);
-      return Number.isInteger(adc) && adc >= 0 && adc <= 4095;
+    .map((reading) => {
+      const rawValue = reading?.raw_adc ?? reading?.turbidity_value ?? reading?.adc;
+      const adc = rawValue === null || rawValue === undefined || rawValue === ''
+        ? NaN : Number(rawValue);
+      if (!Number.isInteger(adc) || adc < 0 || adc > 4095) return null;
+      return {
+        id: reading.device_reading_id || reading.id,
+        timestamp: reading.created_at,
+        value: adc,
+      };
     })
-    .slice()
-    .reverse()
-    .map((reading) => ({
-      id: reading.device_reading_id || reading.id,
-      timestamp: reading.created_at,
-      value: useNtu
-        ? normalizeCalibratedNtuValue(reading)
-        : Number(reading.turbidity_value ?? reading.raw_adc),
-    })), [readings, useNtu]);
+    .filter(Boolean)
+    .reverse(), [readings]);
 
   const deleteOneReading = (reading) => {
     const readingId = reading.device_reading_id || reading.id;
@@ -154,10 +150,10 @@ export default function HistoryScreen() {
       </View>
 
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Turbidity Trend</Text>
-        <Text style={[styles.caption, { color: palette.mutedText }]}>{useNtu ? 'NTU' : 'Raw sensor signal (ADC)'}</Text>
+        <Text style={[styles.cardTitle, { color: palette.textStrong }]}>Sensor Signal Trend</Text>
+        <Text style={[styles.caption, { color: palette.mutedText }]}>Raw sensor signal (ADC)</Text>
         {chartData.length ? (
-          <TurbidityChart data={chartData} unit={useNtu ? 'NTU' : 'ADC'} maxValue={useNtu ? 3000 : 4095} />
+          <TurbidityChart data={chartData} unit="ADC" minValue={0} maxValue={4095} />
         ) : (
           <Text style={[styles.empty, { color: palette.mutedText }]}>No readings in this period.</Text>
         )}
