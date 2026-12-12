@@ -74,6 +74,7 @@ import { getBleReconnectDelay, getBleReconnectStatus } from './bleConnectionPoli
 import { normalizeCalibratedNtuValue } from './ntuMeasurements';
 import { classifyDataError } from './networkErrors';
 import { getSensorAlertTransition } from './sensorAlertLifecycle';
+import { connectToAquaSenseWifi, disconnectAquaSenseWifi, getAquaSenseWifiJson, isAquaSenseWifiConnected } from './esp32Wifi';
 
 const AquasenseContext = createContext(null);
 const MAX_READINGS_IN_MEMORY = 200;
@@ -153,6 +154,12 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const [bleCycleState, setBleCycleState] = useState(null);
   const [cycleNotification, setCycleNotification] = useState(null);
   const [suggestionDismissed, setSuggestionDismissed] = useState(false);
+  const [wifiApStatus, setWifiApStatus] = useState('disconnected');
+  const [wifiApError, setWifiApError] = useState('');
+  const [wifiApReadings, setWifiApReadings] = useState([]);
+  const [wifiApSensorValid, setWifiApSensorValid] = useState(false);
+  const [wifiApLastReceivedAt, setWifiApLastReceivedAt] = useState(null);
+  const [wifiApCycleState, setWifiApCycleState] = useState(null);
 
   // Offline local history & synchronization state
   const [offlineReadings, setOfflineReadings] = useState([]);
@@ -199,6 +206,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const requestEpoch = useRef(createRequestEpoch());
   const calibrationRequestId = useRef(0);
   const syncDeviceIdRef = useRef('');
+  const wifiPollTimerRef = useRef(null);
+  const wifiApConnectPromiseRef = useRef(null);
+  const wifiLastPersistMsRef = useRef(0);
 
   useEffect(() => {
     activeDeviceIdRef.current = activeDeviceId;
@@ -862,6 +872,141 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     }
   }, []);
 
+  const pollWifiApOnce = useCallback(async (deviceId) => {
+    const [reading, status, cycle] = await Promise.all([
+      getAquaSenseWifiJson('/api/v1/readings/current', { deviceId, timeoutMs: 5000 }),
+      getAquaSenseWifiJson('/api/v1/status', { timeoutMs: 5000 }),
+      getAquaSenseWifiJson('/api/v1/cycles', { timeoutMs: 5000 }),
+    ]);
+    if (activeDeviceIdRef.current !== deviceId) return;
+    if (status?.connected !== true || status?.wifi_ap !== true) {
+      throw new Error('The ESP32 Wi-Fi access point is no longer available.');
+    }
+
+    const rawAdc = Number(reading?.raw_adc);
+    const receivedAt = new Date();
+    setNowMs(receivedAt.getTime());
+    setWifiApLastReceivedAt(receivedAt);
+    setWifiApSensorValid(reading?.valid === true && Number.isInteger(rawAdc) && rawAdc >= 0 && rawAdc <= 4095);
+    setWifiApCycleState(cycle && typeof cycle === 'object' ? { ...cycle, device_id: deviceId } : null);
+
+    if (Number.isInteger(rawAdc) && rawAdc >= 0 && rawAdc <= 4095) {
+      const epoch = Number(reading.created_at_epoch);
+      const createdAt = Number.isFinite(epoch) && epoch > 1700000000
+        ? new Date(epoch * 1000).toISOString()
+        : receivedAt.toISOString();
+      const statuses = ['Good', 'Warning', 'Poor', 'Uncalibrated'];
+      const waterStatus = statuses.includes(reading.water_status) ? reading.water_status : 'Uncalibrated';
+      const row = {
+        id: `wifi-ap:${newOperationId()}`,
+        device_reading_id: newOperationId(),
+        device_id: deviceId,
+        turbidity_value: rawAdc,
+        raw_adc: rawAdc,
+        sensor_voltage: null,
+        ntu_value: null,
+        ntu_calibrated: false,
+        clarity_percentage: null,
+        water_status: waterStatus,
+        created_at: createdAt,
+        data_source: 'physical_sensor',
+        source_mode: 'wifi_ap_offline',
+      };
+      setWifiApReadings((current) => mergeSensorReadings(current, [row]).slice(0, MAX_READINGS_IN_MEMORY));
+      if (reading.valid === true && receivedAt.getTime() - wifiLastPersistMsRef.current >= 5000) {
+        wifiLastPersistMsRef.current = receivedAt.getTime();
+        void saveOfflineReading(row)
+          .then(() => {
+            if (mountedRef.current && activeDeviceIdRef.current === deviceId) void reloadLocalCounts();
+          })
+          .catch((storageError) => {
+            if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
+              setSyncStatus('error');
+              setSyncError(`Could not save an offline ADC reading: ${storageError?.message || 'storage error'}`);
+            }
+          });
+      }
+    }
+    return reading;
+  }, [reloadLocalCounts]);
+
+  const connectWifiAp = useCallback(() => {
+    if (wifiApConnectPromiseRef.current) return wifiApConnectPromiseRef.current;
+    const operation = (async () => {
+      const deviceId = activeDeviceId;
+      if (!deviceId || !isOwner) {
+        throw new Error('Register and verify your AquaSense device before connecting to its offline Wi-Fi.');
+      }
+      if (wifiPollTimerRef.current) {
+        clearInterval(wifiPollTimerRef.current);
+        wifiPollTimerRef.current = null;
+      }
+      setWifiApStatus('connecting');
+      setWifiApError('');
+      setSuggestionDismissed(true);
+      try {
+        let physicalDevice;
+        if (await isAquaSenseWifiConnected()) {
+          physicalDevice = await getAquaSenseWifiJson('/api/v1/device', { timeoutMs: 5000 });
+        } else {
+          physicalDevice = await connectToAquaSenseWifi();
+        }
+        if (String(physicalDevice?.device_id || '').toLowerCase() !== String(deviceId).toLowerCase()) {
+          throw new Error('The connected ESP32 does not match the device registered to this account.');
+        }
+        if (activeDeviceIdRef.current !== deviceId) {
+          throw new Error('The selected AquaSense device changed during Wi-Fi connection.');
+        }
+        await pollWifiApOnce(deviceId);
+        setWifiApStatus('connected');
+        setWifiApError('');
+        wifiPollTimerRef.current = setInterval(() => {
+          void pollWifiApOnce(deviceId).catch(async (pollError) => {
+            if (activeDeviceIdRef.current !== deviceId) return;
+            if (wifiPollTimerRef.current) {
+              clearInterval(wifiPollTimerRef.current);
+              wifiPollTimerRef.current = null;
+            }
+            setWifiApStatus('error');
+            setWifiApError(pollError?.message || 'The direct ESP32 Wi-Fi connection was lost.');
+            setWifiApSensorValid(false);
+            await disconnectAquaSenseWifi();
+            if (offlineModeEnabled) {
+              await setOfflineModeEnabled(false).catch(() => {});
+            }
+          });
+        }, 2000);
+      } catch (connectionError) {
+        if (wifiPollTimerRef.current) {
+          clearInterval(wifiPollTimerRef.current);
+          wifiPollTimerRef.current = null;
+        }
+        await disconnectAquaSenseWifi();
+        setWifiApStatus('error');
+        setWifiApError(connectionError?.message || 'Could not connect to AquaSense Wi-Fi.');
+        throw connectionError;
+      }
+    })();
+    const tracked = operation.finally(() => {
+      if (wifiApConnectPromiseRef.current === tracked) wifiApConnectPromiseRef.current = null;
+    });
+    wifiApConnectPromiseRef.current = tracked;
+    return tracked;
+  }, [activeDeviceId, isOwner, offlineModeEnabled, pollWifiApOnce, setOfflineModeEnabled]);
+
+  const disconnectWifiAp = useCallback(async () => {
+    if (wifiPollTimerRef.current) {
+      clearInterval(wifiPollTimerRef.current);
+      wifiPollTimerRef.current = null;
+    }
+    await disconnectAquaSenseWifi();
+    if (mountedRef.current) {
+      setWifiApStatus('disconnected');
+      setWifiApSensorValid(false);
+      setWifiApError('');
+    }
+  }, []);
+
   const connectBle = useCallback(() => {
     if (bleConnectPromiseRef.current) return bleConnectPromiseRef.current;
     const operation = (async () => {
@@ -1049,32 +1194,30 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     }
   }, [cleanupBleSubscriptions, clearReconnectTimer, resetLiveBleReadings]);
 
-  // A saved Offline Mode preference must reconnect after app restart. If that
-  // connection cannot be established, clear the preference so the app returns
-  // to Online/Waiting mode instead of staying falsely in Offline Mode.
+  // Offline Mode reconnects through the ESP32's own Wi-Fi access point, never BLE.
   useEffect(() => {
     const deviceId = activeDeviceId;
     if (!offlineModeEnabled || !deviceId || !isOwner) {
       offlineModeConnectAttemptRef.current = '';
-      return;
+      if (!offlineModeEnabled) void disconnectWifiAp();
+      return undefined;
     }
-    if (bleStatus === 'connected' || bleStatus === 'connecting' || bleStatus === 'reconnecting') return;
-    if (offlineModeConnectAttemptRef.current === deviceId) return;
+    if (wifiApStatus === 'connected' || wifiApStatus === 'connecting') return undefined;
+    if (offlineModeConnectAttemptRef.current === deviceId) return undefined;
 
     offlineModeConnectAttemptRef.current = deviceId;
-    void connectBle()
-      .catch((connectionError) => {
+    void connectWifiAp()
+      .catch(async (connectionError) => {
         if (activeDeviceIdRef.current !== deviceId) return;
-        const reason = connectionError?.message || 'Bluetooth is temporarily unavailable.';
-        console.warn('[Offline Mode] Bluetooth connection failed; turning Offline Mode off:', reason);
-        await disableOfflineModeAfterBleLoss(`${reason} Offline Mode has been turned off.`);
+        const reason = connectionError?.message || 'AquaSense Wi-Fi is temporarily unavailable.';
+        console.warn('[Offline Mode] Direct Wi-Fi connection failed:', reason);
+        await setOfflineModeEnabled(false).catch(() => {});
       })
       .finally(() => {
-        if (offlineModeConnectAttemptRef.current === deviceId) {
-          offlineModeConnectAttemptRef.current = '';
-        }
+        if (offlineModeConnectAttemptRef.current === deviceId) offlineModeConnectAttemptRef.current = '';
       });
-  }, [activeDeviceId, bleStatus, connectBle, disableOfflineModeAfterBleLoss, isOwner, offlineModeEnabled]);
+    return undefined;
+  }, [activeDeviceId, connectWifiAp, disconnectWifiAp, isOwner, offlineModeEnabled, setOfflineModeEnabled, wifiApStatus]);
 
   const markLocalAlertRead = useCallback(async (alertId) => {
     if (!activeDeviceId) return;
@@ -1327,6 +1470,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     [activeDevice, activeDeviceId, realtimeReadings, snapshot],
   );
   const scopedBleReadings = filterDeviceRecords(bleReadings, activeDeviceId);
+  const scopedWifiApReadings = filterDeviceRecords(wifiApReadings, activeDeviceId);
   const scopedOfflineReadings = filterDeviceRecords(offlineReadings, activeDeviceId);
   const scopedOfflineAlerts = filterDeviceRecords(offlineAlerts, activeDeviceId);
   const scopedBleCycleState = bleCycleState?.device_id === activeDeviceId ? bleCycleState : null;
@@ -1370,10 +1514,10 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
 
   const connectionMode = useMemo(() => {
     // BLE is the active monitoring source only when the user explicitly enables Offline Mode.
-    if (offlineModeEnabled && bleActiveForDevice) return 'bluetooth_offline';
+    if (offlineModeEnabled && wifiApStatus === 'connected') return 'wifi_ap_offline';
     if (!offlineModeEnabled && effectiveBackendStatus === 'connected') return 'wifi_online';
     return 'disconnected';
-  }, [effectiveBackendStatus, bleActiveForDevice, offlineModeEnabled]);
+  }, [effectiveBackendStatus, offlineModeEnabled, wifiApStatus]);
 
   // Keep one merged timeline across Wi-Fi, BLE, cached, and offline readings.
   // Switching connection modes must not replace the graph's data source.
@@ -1382,20 +1526,26 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       scopedOfflineReadings,
       scopedSnapshot.readings,
       scopedBleReadings,
+      scopedWifiApReadings,
     ),
-    [scopedBleReadings, scopedOfflineReadings, scopedSnapshot.readings],
+    [scopedBleReadings, scopedOfflineReadings, scopedSnapshot.readings, scopedWifiApReadings],
   );
   const activeLatest = activeReadings[0] || null;
   const activeActivity = useMemo(() => {
+    if (connectionMode === 'wifi_ap_offline') {
+      const fresh = Boolean(wifiApLastReceivedAt && nowMs - wifiApLastReceivedAt.getTime() < 10000);
+      return { lastSeen: wifiApLastReceivedAt, isOnline: wifiApStatus === 'connected' && fresh };
+    }
     if (connectionMode === 'bluetooth_offline') {
       const lastBeat = bleHeartbeatAt || bleLastReceivedAt;
       const fresh = Boolean(lastBeat && nowMs - lastBeat.getTime() < 20000);
       return { lastSeen: bleLastReceivedAt || lastBeat, isOnline: bleStatus === 'connected' && fresh };
     }
     return cloudActivity;
-  }, [bleHeartbeatAt, bleLastReceivedAt, bleStatus, cloudActivity, connectionMode, nowMs]);
+  }, [bleHeartbeatAt, bleLastReceivedAt, bleStatus, cloudActivity, connectionMode, nowMs, wifiApLastReceivedAt, wifiApStatus]);
 
-  const deviceOnlineKnown = (bleActiveForDevice && Boolean(bleHeartbeatAt))
+  const deviceOnlineKnown = (wifiApStatus === 'connected' && Boolean(wifiApLastReceivedAt))
+    || (bleActiveForDevice && Boolean(bleHeartbeatAt))
     || (effectiveBackendStatus === 'connected' && Boolean(scopedSnapshot.device?.last_seen));
   const deviceIsOnline = Boolean(activeDeviceId && (activeActivity.isOnline || cloudActivity.isOnline));
 
@@ -1419,7 +1569,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
       ? 'cloud_online'
       : 'offline';
 
-  const sensorStatus = connectionMode === 'bluetooth_offline'
+  const sensorStatus = connectionMode === 'wifi_ap_offline'
+    ? (wifiApSensorValid ? 'valid' : 'invalid')
+    : connectionMode === 'bluetooth_offline'
     ? (bleSensorValid
         ? (activeLatest?.water_status === 'Uncalibrated'
           && normalizeCalibratedNtuValue(activeLatest) === null ? 'uncalibrated' : 'valid')
@@ -1486,7 +1638,16 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     activeReadings,
     activeLatest,
     activeActivity,
-    // BLE Offline state & actions
+    // Direct ESP32 Wi-Fi Access Point Offline state & actions
+    wifiApStatus,
+    wifiApError,
+    wifiApReadings: scopedWifiApReadings,
+    wifiApSensorValid,
+    wifiApLastReceivedAt,
+    wifiApCycleState: wifiApCycleState?.device_id === activeDeviceId ? wifiApCycleState : null,
+    connectWifiAp,
+    disconnectWifiAp,
+    // BLE is retained only for legacy provisioning compatibility.
     bleStatus: bleActiveForDevice ? bleStatus : 'disconnected',
     bleError: visibleBleError,
     deviceLinkState: deviceLinkState?.device_id === activeDeviceId ? deviceLinkState : null,
@@ -1519,6 +1680,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     clearSensorCalibrationSettings, visibleLoading, visibleError, refresh, clearLiveSensorReadings, withOfflineSyncPaused, visibleLastSyncedAt,
     connectionMode, deviceConnectionStatus, sensorStatus, cloudConnectionStatus, effectiveBackendStatus,
     wifiOnline, activeReadings, activeLatest, activeActivity,
+    wifiApStatus, wifiApError, scopedWifiApReadings, wifiApSensorValid, wifiApLastReceivedAt, wifiApCycleState, connectWifiAp, disconnectWifiAp,
     bleStatus, bleActiveForDevice, visibleBleError, deviceLinkState, scopedBleReadings, bleSensorValid, bleSensorFault,
     bleLastReceivedAt, bleHeartbeatAt, scopedBleCycleState, scopedCycleNotification, clearCycleNotification,
     connectBle, disconnectBle, suggestBluetooth, dismissBleSuggestion,
