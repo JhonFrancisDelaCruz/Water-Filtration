@@ -1,0 +1,27 @@
+name: AquaSense Android source checks
+
+on:
+  push:
+    branches:
+      - fix/aquasense-registration-wifi-sensor
+  pull_request:
+    branches:
+      - fix/aquasense-registration-wifi-sensor
+  workflow_dispatch:
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: front-end
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: front-end/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
