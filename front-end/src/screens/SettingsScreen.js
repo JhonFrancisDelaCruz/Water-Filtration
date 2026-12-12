@@ -49,7 +49,7 @@ function RgbThresholdSettings({ palette, deviceId }) {
   return (
     <View style={{ marginTop: 14 }}>
       <Text style={[styles.description, { color: palette.mutedText }]}>
-        Set the raw sensor ADC points that switch the physical LED. Higher ADC means clearer water on this sensor setup. Values between the thresholds show blue.
+        Set the raw sensor ADC points that switch the physical LED. Higher ADC means clearer water on this sensor setup. Between thresholds, the last red/green state is held to prevent flicker.
       </Text>
       <View style={[styles.thresholdRow, { borderColor: palette.border }]}>
         <View style={styles.flex}>
@@ -69,7 +69,7 @@ function RgbThresholdSettings({ palette, deviceId }) {
         <Text style={[styles.thresholdValue, { color: palette.textStrong }]}>{clearAdc}</Text>
         <Pressable accessibilityRole="button" onPress={() => adjust(setClearAdc, clearAdc, 25)} style={[styles.stepButton, { borderColor: palette.border }]}><Text style={{ color: palette.text }}>+</Text></Pressable>
       </View>
-      <Text style={[styles.description, { color: palette.mutedText, marginTop: 8 }]}>Blue means standby, an unavailable sensor, or a reading between the red and green thresholds.</Text>
+      <Text style={[styles.description, { color: palette.mutedText, marginTop: 8 }]}>Blue means standby, provisioning, or an unavailable sensor. Between thresholds, the last red/green state is held to prevent flicker.</Text>
       <Button title={loadingSettings ? 'Loading…' : 'Load ESP32 settings'} icon="refresh-cw" loading={loadingSettings} disabled={loadingSettings || savingSettings} onPress={() => { void load(); }} style={styles.action} />
       <Button title={savingSettings ? 'Saving…' : 'Save LED thresholds'} icon="save" loading={savingSettings} disabled={savingSettings || loadingSettings || clearAdc - muddyAdc < 50} onPress={() => { void save(); }} style={styles.action} />
       {clearAdc - muddyAdc < 50 ? <Text style={[styles.error, { color: palette.danger }]}>Keep at least 50 ADC counts between thresholds.</Text> : null}
@@ -157,16 +157,7 @@ export default function SettingsScreen({ onOpenAbout }) {
         ) : null}
       </View>
 
-      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        <Text style={[styles.cardTitle, { color: palette.textStrong }]}>NTU Reading</Text>
-        <Text style={[styles.description, { color: palette.mutedText }]}>
-          Live NTU value from the ESP32.
-        </Text>
-        {sensorCalibrationError ? (
-          <Text style={[styles.error, { color: palette.danger }]}>{sensorCalibrationError}</Text>
-        ) : null}
-        <SensorCalibrationSection />
-      </View>
+      <SensorCalibrationSection />
 
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <Text style={[styles.cardTitle, { color: palette.textStrong }]}>RGB Light & Water Thresholds</Text>
