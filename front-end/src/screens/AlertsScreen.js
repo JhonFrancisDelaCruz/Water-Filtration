@@ -106,7 +106,7 @@ export default function AlertsScreen() {
         <View style={styles.empty}>
           <Icon name="check-circle" size={26} color={palette.success} />
           <Text style={[styles.emptyTitle, { color: palette.textStrong }]}>No alerts</Text>
-          <Text style={[styles.subtitle, { color: palette.mutedText }]}>You're all caught up.</Text>
+          <Text style={[styles.subtitle, { color: palette.mutedText }]}>You are all caught up.</Text>
         </View>
       ) : null}
     </ScrollView>
