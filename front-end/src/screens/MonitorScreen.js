@@ -18,18 +18,18 @@ export default function MonitorScreen({ onOpenCalibration }) {
   const topInset = useSafeTopInset();
   const {
     activeReadings,
-    activeActivity,
     activeDeviceId,
     wifiApStatus,
     wifiApSensorValid,
     wifiApError,
     loading,
   } = useAquasense();
-  const [nowMs, setNowMs] = useState(Date.now());
+  const [nowMs, setNowMs] = useState(0);
 
   useEffect(() => {
+    const initial = setTimeout(() => setNowMs(Date.now()), 0);
     const timer = setInterval(() => setNowMs(Date.now()), 2000);
-    return () => clearInterval(timer);
+    return () => { clearTimeout(initial); clearInterval(timer); };
   }, []);
 
   const latest = activeDeviceId ? selectLatestSensorReading(activeReadings, nowMs) : null;
