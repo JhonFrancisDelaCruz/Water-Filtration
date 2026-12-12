@@ -1,5 +1,11 @@
 #pragma once
 
+// ESP32-S3 offline Wi-Fi Access Point. Change the password before deployment.
+#define AQUASENSE_AP_SSID "AquaSense-ESP32"
+#ifndef AQUASENSE_AP_PASSWORD
+  #define AQUASENSE_AP_PASSWORD "AquaSense#Offline26"
+#endif
+
 // ESP32-S3 wiring
 #define TURBIDITY_ADC_PIN 4
 #define OLED_SDA_PIN 8
