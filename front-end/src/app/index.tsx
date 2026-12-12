@@ -41,8 +41,6 @@ function ApplicationShell() {
   const { dark, themeMode } = useTheme();
   const colors = getColors(dark);
 
-  const openCalibrationSettings = () => setTab('settings');
-
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <StatusBar style={!dark ? 'dark' : 'light'} />
@@ -58,7 +56,7 @@ function ApplicationShell() {
             </View>
           ) : (
             <>
-              {tab === 'monitor' && <MonitorScreen onOpenCalibration={openCalibrationSettings} />}
+              {tab === 'monitor' && <MonitorScreen />}
               {tab === 'history' && <HistoryScreen />}
               {tab === 'alerts' && <AlertsScreen />}
               {tab === 'settings' && (
