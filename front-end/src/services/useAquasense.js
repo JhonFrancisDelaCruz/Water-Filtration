@@ -32,6 +32,7 @@ import {
   getOfflineAlerts,
   getOfflineCycles,
   getOfflineReadings,
+  cacheCloudReadings,
   getUnsyncedOfflineAlerts,
   getLastKnownDeviceOnline,
   getUnsyncedOfflineCycles,
