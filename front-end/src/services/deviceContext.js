@@ -93,7 +93,7 @@ export function DeviceProvider({ children }) {
     offlineModeRequestRef.current = requestId;
     setOfflineModeState({ userId: LOCAL_SCOPE, enabled: true, loading: true, error: '' });
     void AsyncStorage.getItem(offlineModeKey)
-      .then((value) => {
+      .then(() => {
         if (active && offlineModeRequestRef.current === requestId) {
           setOfflineModeState({
             userId: LOCAL_SCOPE,
@@ -117,7 +117,7 @@ export function DeviceProvider({ children }) {
     return () => { active = false; };
   }, [offlineModeKey, userId]);
 
-  const setOfflineModeEnabled = useCallback(async (enabled) => {
+  const setOfflineModeEnabled = useCallback(async () => {
     const nextEnabled = true;
     const requestId = offlineModeRequestRef.current + 1;
     offlineModeRequestRef.current = requestId;
