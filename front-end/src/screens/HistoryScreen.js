@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import TurbidityChart from '../components/TurbidityChart';
 import NoDeviceState from '../components/NoDeviceState';
@@ -29,6 +29,13 @@ export default function HistoryScreen() {
   const [range, setRange] = useState('week');
   const [clearing, setClearing] = useState(false);
   const [notice, setNotice] = useState('');
+  const [nowMs, setNowMs] = useState(0);
+
+  useEffect(() => {
+    const initial = setTimeout(() => setNowMs(Date.now()), 0);
+    const timer = setInterval(() => setNowMs(Date.now()), 60000);
+    return () => { clearTimeout(initial); clearInterval(timer); };
+  }, []);
 
   const readings = useMemo(() => {
     const merged = new Map();
@@ -37,14 +44,14 @@ export default function HistoryScreen() {
       if (key) merged.set(key, reading);
     });
     const selected = RANGES.find((item) => item.key === range);
-    const cutoff = selected?.days ? Date.now() - selected.days * 86400000 : 0;
+    const cutoff = selected?.days && nowMs > 0 ? nowMs - selected.days * 86400000 : 0;
     return [...merged.values()]
       .filter((reading) => {
         const timestamp = Date.parse(reading.created_at);
         return Number.isFinite(timestamp) && timestamp >= cutoff;
       })
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  }, [activeReadings, offlineReadings, range]);
+  }, [activeReadings, offlineReadings, range, nowMs]);
 
   const latest = readings[0] || null;
   const useNtu = normalizeCalibratedNtuValue(latest) !== null;
