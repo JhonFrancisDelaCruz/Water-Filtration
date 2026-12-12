@@ -25,7 +25,7 @@ export default function HistoryScreen() {
   const { dark } = useTheme();
   const palette = getColors(dark);
   const topInset = useSafeTopInset();
-  const { activeDeviceId, activeReadings, offlineReadings, clearLocalHistory } = useAquasense();
+  const { activeDeviceId, offlineReadings, clearLocalHistory, deleteLocalReading } = useAquasense();
   const [range, setRange] = useState('week');
   const [clearing, setClearing] = useState(false);
   const [notice, setNotice] = useState('');
@@ -39,7 +39,7 @@ export default function HistoryScreen() {
 
   const readings = useMemo(() => {
     const merged = new Map();
-    [...activeReadings, ...offlineReadings].forEach((reading) => {
+    offlineReadings.forEach((reading) => {
       const key = String(reading.device_reading_id || reading.id);
       if (key) merged.set(key, reading);
     });
@@ -51,7 +51,7 @@ export default function HistoryScreen() {
         return Number.isFinite(timestamp) && timestamp >= cutoff;
       })
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  }, [activeReadings, offlineReadings, range, nowMs]);
+  }, [offlineReadings, range, nowMs]);
 
   const latest = readings[0] || null;
   const useNtu = normalizeCalibratedNtuValue(latest) !== null;
@@ -70,6 +70,21 @@ export default function HistoryScreen() {
         ? normalizeCalibratedNtuValue(reading)
         : Number(reading.turbidity_value ?? reading.raw_adc),
     })), [readings, useNtu]);
+
+  const deleteOneReading = (reading) => {
+    const readingId = reading.device_reading_id || reading.id;
+    Alert.alert('Delete this reading?', 'This removes only this saved reading from this phone.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: async () => {
+        try {
+          const deleted = await deleteLocalReading(readingId);
+          setNotice(deleted ? 'Reading deleted.' : 'Reading was already removed.');
+        } catch (error) {
+          setNotice(error?.message || 'Could not delete this reading.');
+        }
+      } },
+    ]);
+  };
 
   const clearHistory = () => {
     if (!activeDeviceId || clearing) return;
@@ -158,7 +173,7 @@ export default function HistoryScreen() {
               </Text>
               <Text style={[styles.caption, { color: palette.mutedText }]}>{reading.water_status || 'Uncalibrated'}</Text>
             </View>
-            <Text style={[styles.readingValue, { color: palette.textStrong }]}>{displayValue(reading)}</Text>
+            <View style={styles.readingActions}><Text style={[styles.readingValue, { color: palette.textStrong }]}>{displayValue(reading)}</Text><Pressable onPress={() => deleteOneReading(reading)} accessibilityRole='button' accessibilityLabel='Delete this reading' style={[styles.deleteOne, { borderColor: palette.danger }]}><Text style={[styles.deleteOneText, { color: palette.danger }]}>Delete</Text></Pressable></View>
           </View>
         ))}
       </View>
@@ -186,5 +201,8 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   readingDate: { fontSize: 11, fontWeight: '600' },
   readingValue: { fontSize: 13, fontWeight: '700' },
+  readingActions: { alignItems: 'flex-end', gap: 6 },
+  deleteOne: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 4 },
+  deleteOneText: { fontSize: 10, fontWeight: '700' },
   notice: { marginHorizontal: 14, marginTop: 10, fontSize: 11 },
 });
