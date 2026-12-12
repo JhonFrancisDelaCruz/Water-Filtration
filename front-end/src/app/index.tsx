@@ -7,7 +7,6 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import BottomNav from '../components/BottomNav';
 import { ThemedDialogProvider } from '../components/ThemedDialog';
 import HistoryScreen from '../screens/HistoryScreen';
-import HomeScreen from '../screens/HomeScreen';
 import AlertsScreen from '../screens/AlertsScreen';
 import MonitorScreen from '../screens/MonitorScreen';
 import SettingsScreen from '../screens/SettingsScreen';
@@ -19,7 +18,7 @@ import { MqttProvider } from '../services/useMqtt';
 import { AuthProvider } from '../services/auth';
 import { DeviceProvider } from '../services/deviceContext';
 
-type Tab = 'home' | 'monitor' | 'history' | 'alerts' | 'settings';
+type Tab = 'monitor' | 'history' | 'alerts' | 'settings';
 
 export default function Index() {
   return (
@@ -69,8 +68,7 @@ function ApplicationShell() {
             </View>
           ) : (
             <>
-              {tab === 'home' && <HomeScreen onOpenCalibration={openCalibrationSettings} />}
-              {tab === 'monitor' && <MonitorScreen onOpenCalibration={openCalibrationSettings} />}
+                  {tab === 'monitor' && <MonitorScreen onOpenCalibration={openCalibrationSettings} />}
               {tab === 'history' && <HistoryScreen />}
               {tab === 'alerts' && <AlertsScreen />}
               {tab === 'settings' && (
