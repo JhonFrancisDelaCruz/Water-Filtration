@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Button from './Button';
 import Icon from './Icon';
@@ -6,8 +6,8 @@ import { getColors, useTheme } from '../constants/theme';
 import { useDevice } from '../services/deviceContext';
 
 export default function NoDeviceState({
-  title = 'No device registered',
-  description = 'Register your AquaSense device to view readings and manage monitoring features.',
+  title = 'Connect to AquaSense',
+  description = 'Connect your phone directly to the ESP32.',
   onRegisterDevice,
 }) {
   const { dark } = useTheme();
@@ -18,14 +18,15 @@ export default function NoDeviceState({
     error: assignmentError,
     loading,
     loadDevices,
+    connectLocalDevice,
   } = useDevice();
-  const assignmentConfirmedEmpty = assignmentStatus === 'confirmed' && !activeDevice;
-  const displayTitle = assignmentConfirmedEmpty ? title : 'Device access unavailable';
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState('');
+  const assignmentConfirmedEmpty = !activeDevice;
+  const displayTitle = assignmentConfirmedEmpty ? 'Connect to AquaSense' : 'Device unavailable';
   const displayDescription = assignmentConfirmedEmpty
-    ? description
-    : assignmentStatus === 'loading'
-      ? 'Checking your account for an assigned AquaSense device…'
-      : assignmentError || 'Your device assignment could not be verified. Retry when you are back online.';
+    ? 'Connect your phone directly to the ESP32. No router, account, or internet is needed.'
+    : assignmentError || 'Reconnect to your AquaSense device.';
 
   return (
     <View style={[styles.container, { backgroundColor: palette.card, borderColor: palette.border }]}>
@@ -34,15 +35,24 @@ export default function NoDeviceState({
       </View>
       <Text style={[styles.title, { color: palette.textStrong }]}>{displayTitle}</Text>
       <Text style={[styles.description, { color: palette.mutedText }]}>{displayDescription}</Text>
-      {assignmentConfirmedEmpty && onRegisterDevice ? (
+      {assignmentConfirmedEmpty ? (
         <Button
-          title="Register Device"
-          icon="bluetooth"
-          onPress={onRegisterDevice}
+          title={connecting ? 'Connecting…' : 'Connect to ESP32'}
+          icon="wifi"
+          loading={connecting}
+          disabled={connecting}
+          onPress={async () => {
+            setConnecting(true);
+            setConnectError('');
+            try { await connectLocalDevice(); }
+            catch (error) { setConnectError(error?.message || 'Could not connect to ESP32.'); }
+            finally { setConnecting(false); }
+          }}
           style={styles.button}
         />
       ) : null}
-      {!assignmentConfirmedEmpty && assignmentStatus === 'unavailable' ? (
+      {connectError ? <Text style={[styles.description, { color: palette.danger }]}>{connectError}</Text> : null}
+      {!assignmentConfirmedEmpty && assignmentStatus === 'unavailable' && !activeDevice ? (
         <Button
           title={loading ? 'Checking device access…' : 'Retry device check'}
           variant="ghost"
