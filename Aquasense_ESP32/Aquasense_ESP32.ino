@@ -103,6 +103,8 @@ Preferences prefs;
 Preferences adminAuthPrefs;
 String provisionedDeviceId = AQUASENSE_DEVICE_ID;
 String provisionedDeviceSecret = AQUASENSE_DEVICE_SECRET;
+uint16_t rgbMuddyAdcThreshold = CLARITY_CLOUDY_REFERENCE_ADC;
+uint16_t rgbClearAdcThreshold = CLARITY_CLEAR_REFERENCE_ADC;
 SemaphoreHandle_t bleInputMutex = nullptr;
 WiFiClientSecure mqttTls;
 PubSubClient mqttClient(mqttTls);
@@ -393,6 +395,12 @@ void setup() {
   prefs.begin("aquasense", false);
   savedSsid = prefs.getString("ssid", "");
   savedPassword = prefs.getString("password", "");
+  rgbMuddyAdcThreshold = prefs.getUShort("rgb_muddy", CLARITY_CLOUDY_REFERENCE_ADC);
+  rgbClearAdcThreshold = prefs.getUShort("rgb_clear", CLARITY_CLEAR_REFERENCE_ADC);
+  if (rgbClearAdcThreshold < rgbMuddyAdcThreshold + 50) {
+    rgbMuddyAdcThreshold = CLARITY_CLOUDY_REFERENCE_ADC;
+    rgbClearAdcThreshold = CLARITY_CLEAR_REFERENCE_ADC;
+  }
   provisionedDeviceId = prefs.getString("device_id", AQUASENSE_DEVICE_ID);
   provisionedDeviceSecret = prefs.getString("device_secret", AQUASENSE_DEVICE_SECRET);
   if (provisionedDeviceId.length() != 36 ||
@@ -493,6 +501,31 @@ void startOfflineAccessPoint() {
     Serial.println("[AP] Failed to start AquaSense offline hotspot");
     return;
   }
+
+  offlineHttpServer.on("/api/v1/sensor/settings", HTTP_GET, []() {
+    String body = "{\"muddy_adc\":" + String(rgbMuddyAdcThreshold);
+    body += ",\"clear_adc\":" + String(rgbClearAdcThreshold);
+    body += ",\"adc_higher_is_clearer\":true}";
+    sendOfflineJson(200, body);
+  });
+
+  offlineHttpServer.on("/api/v1/sensor/settings", HTTP_POST, []() {
+    const int muddy = offlineHttpServer.arg("muddy_adc").toInt();
+    const int clear = offlineHttpServer.arg("clear_adc").toInt();
+    if (muddy < 0 || clear > 4095 || muddy > 4095 || clear < 0 ||
+        clear - muddy < 50) {
+      sendOfflineJson(400, "{\"error\":\"invalid_thresholds\",\"message\":\"Clear threshold must be at least 50 ADC counts above muddy threshold.\"}");
+      return;
+    }
+    if (!prefs.putUShort("rgb_muddy", static_cast<uint16_t>(muddy)) ||
+        !prefs.putUShort("rgb_clear", static_cast<uint16_t>(clear))) {
+      sendOfflineJson(500, "{\"error\":\"settings_save_failed\"}");
+      return;
+    }
+    rgbMuddyAdcThreshold = static_cast<uint16_t>(muddy);
+    rgbClearAdcThreshold = static_cast<uint16_t>(clear);
+    sendOfflineJson(200, "{\"success\":true}");
+  });
 
   offlineHttpServer.on("/api/v1/status", HTTP_GET, []() {
     const bool sensorReady = latestAdc >= 0;
@@ -2614,18 +2647,19 @@ void setRgbColor(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 void updateRgbStatus() {
-  if (provisioningActive) {
-    setRgbColor(0, 255, 255);
+  if (!latestValid || latestAdc < 0) {
+    setRgbColor(0, 0, 255); // Blue: sensor unavailable / standby
     return;
   }
-  if (!latestValid) {
-    setRgbColor(0, 0, 255);
-    return;
+  // This SEN0189 installation uses higher ADC counts for clearer water.
+  // Keep a neutral blue transition band to avoid rapid red/green switching.
+  if (latestAdc >= rgbClearAdcThreshold) {
+    setRgbColor(0, 255, 0); // Green: clearer than configured threshold
+  } else if (latestAdc <= rgbMuddyAdcThreshold) {
+    setRgbColor(255, 0, 0); // Red: muddier than configured threshold
+  } else {
+    setRgbColor(0, 0, 255); // Blue: between the two thresholds
   }
-  if (!strcmp(latestStatusStr, "Good")) setRgbColor(0, 255, 0);
-  else if (!strcmp(latestStatusStr, "Warning")) setRgbColor(255, 255, 0);
-  else if (!strcmp(latestStatusStr, "Poor")) setRgbColor(255, 0, 0);
-  else setRgbColor(0, 0, 255);
 }
 
 // ===================== SENSOR =====================
