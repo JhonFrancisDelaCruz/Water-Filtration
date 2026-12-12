@@ -76,6 +76,44 @@ export async function connectToAquaSenseWifi({ ssid = AP_SSID, password = AP_PAS
   }
 }
 
+export async function getAquaSenseSensorSettings({ deviceId } = {}) {
+  return getAquaSenseWifiJson('/api/v1/sensor/settings', { deviceId });
+}
+
+export async function saveAquaSenseSensorSettings({ muddyAdc, clearAdc, deviceId } = {}) {
+  if (!Number.isInteger(muddyAdc) || !Number.isInteger(clearAdc) ||
+      muddyAdc < 0 || clearAdc > 4095 || clearAdc - muddyAdc < 50) {
+    throw new Error('Set valid ADC thresholds with at least 50 counts between muddy and clear.');
+  }
+  if (!(await isAquaSenseWifiConnected())) {
+    throw new Error('Connect to AquaSense-ESP32 Wi-Fi before saving sensor settings.');
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const response = await fetch(`${AP_BASE_URL}/api/v1/sensor/settings`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `muddy_adc=${muddyAdc}&clear_adc=${clearAdc}`,
+      signal: controller.signal,
+    });
+    const payload = await response.json();
+    if (!response.ok || payload?.success !== true) {
+      throw new Error(payload?.message || payload?.error || 'The ESP32 could not save sensor settings.');
+    }
+    if (deviceId) {
+      const device = await getAquaSenseWifiJson('/api/v1/device', { deviceId });
+      if (!device?.device_id) throw new Error('Could not verify the ESP32 after saving settings.');
+    }
+    return { muddyAdc, clearAdc };
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error('The ESP32 did not respond while saving sensor settings.');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function disconnectAquaSenseWifi() {
   if (Platform.OS !== 'android') return false;
   try {
