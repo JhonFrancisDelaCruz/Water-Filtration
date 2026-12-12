@@ -503,7 +503,7 @@ void startOfflineAccessPoint() {
   }
 
   offlineHttpServer.on("/api/v1/sensor/settings", HTTP_GET, []() {
-    String body = "{\"muddy_adc\":" + String(rgbMuddyAdcThreshold);
+    String body = "{\"device_id\":\"" + provisionedDeviceId + "\",\"muddy_adc\":" + String(rgbMuddyAdcThreshold);
     body += ",\"clear_adc\":" + String(rgbClearAdcThreshold);
     body += ",\"adc_higher_is_clearer\":true}";
     sendOfflineJson(200, body);
