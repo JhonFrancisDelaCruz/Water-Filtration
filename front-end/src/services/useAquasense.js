@@ -892,16 +892,22 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         : receivedAt.toISOString();
       const statuses = ['Good', 'Warning', 'Poor', 'Uncalibrated'];
       const waterStatus = statuses.includes(reading.water_status) ? reading.water_status : 'Uncalibrated';
+      const readingId = newOperationId();
+      const ntuValue = Number(reading?.ntu_value);
+      const ntuCalibrated = reading?.ntu_calibrated === true
+        && Number.isFinite(ntuValue) && ntuValue >= 0 && ntuValue <= 3000;
+      const sensorVoltage = Number(reading?.sensor_voltage);
+      const clarity = Number(reading?.clarity_percentage);
       const row = {
-        id: `wifi-ap:${newOperationId()}`,
-        device_reading_id: newOperationId(),
+        id: `wifi-ap:${readingId}`,
+        device_reading_id: readingId,
         device_id: deviceId,
         turbidity_value: rawAdc,
         raw_adc: rawAdc,
-        sensor_voltage: null,
-        ntu_value: null,
-        ntu_calibrated: false,
-        clarity_percentage: null,
+        sensor_voltage: Number.isFinite(sensorVoltage) ? sensorVoltage : null,
+        ntu_value: ntuCalibrated ? ntuValue : null,
+        ntu_calibrated: ntuCalibrated,
+        clarity_percentage: Number.isFinite(clarity) && clarity >= 0 && clarity <= 100 ? clarity : null,
         water_status: waterStatus,
         created_at: createdAt,
         data_source: 'physical_sensor',
@@ -917,7 +923,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
           .catch((storageError) => {
             if (mountedRef.current && activeDeviceIdRef.current === deviceId) {
               setSyncStatus('error');
-              setSyncError(`Could not save an offline ADC reading: ${storageError?.message || 'storage error'}`);
+              setSyncError(`Could not save an offline sensor reading: ${storageError?.message || 'storage error'}`);
             }
           });
       }
