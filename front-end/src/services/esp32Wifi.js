@@ -81,6 +81,8 @@ export async function getAquaSenseSensorSettings({ deviceId } = {}) {
   if (!Number.isInteger(settings?.muddy_adc)
       || !Number.isInteger(settings?.clear_adc)
       || settings.muddy_adc < 0
+      || settings.muddy_adc > 4095
+      || settings.clear_adc < 0
       || settings.clear_adc > 4095
       || settings.clear_adc - settings.muddy_adc < 50
       || settings.adc_higher_is_clearer !== true) {
