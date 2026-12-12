@@ -106,3 +106,47 @@ export async function getAquaSenseWifiJson(path, { deviceId, timeoutMs = 5000 } 
 
 export const AQUASENSE_AP_SSID = AP_SSID;
 export const AQUASENSE_AP_BASE_URL = AP_BASE_URL;
+
+export async function sendAquaSenseCycleAction(action, operationId, { deviceId } = {}) {
+  const allowed = ['start', 'complete', 'cancel'];
+  if (!allowed.includes(action)) throw new Error('Unsupported filtration cycle action.');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(operationId || '')) {
+    throw new Error('A valid cycle operation ID is required.');
+  }
+  if (!(await isAquaSenseWifiConnected())) {
+    throw new Error('Connect to AquaSense-ESP32 Wi-Fi before changing an offline filtration cycle.');
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    const response = await fetch(`${AP_BASE_URL}/api/v1/cycles/action`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Cache-Control': 'no-cache',
+      },
+      body: `action=${encodeURIComponent(action)}&operation_id=${encodeURIComponent(operationId)}`,
+      signal: controller.signal,
+    });
+    const payload = await response.json();
+    if (!response.ok || payload?.success !== true || payload?.operation_id !== operationId) {
+      const reason = payload?.error === 'cycle_already_active'
+        ? 'A filtration cycle is already active on the ESP32.'
+        : payload?.error === 'no_active_cycle'
+          ? 'There is no active filtration cycle to update.'
+          : payload?.error || `ESP32 returned HTTP ${response.status}.`;
+      throw new Error(reason);
+    }
+    if (deviceId && payload.device_id && normalizeDeviceId(payload.device_id) !== requireDeviceId(deviceId)) {
+      throw new Error('The cycle response belongs to a different AquaSense device.');
+    }
+    return { operationId, ...payload };
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error('The ESP32 did not confirm the filtration cycle action in time.');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
