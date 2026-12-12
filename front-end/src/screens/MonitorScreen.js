@@ -11,7 +11,7 @@ import { getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { selectLatestSensorReading } from '../services/sensorReadings';
 
-export default function MonitorScreen({ onOpenCalibration }) {
+export default function MonitorScreen() {
   const { dark } = useTheme();
   const palette = getColors(dark);
   const topInset = useSafeTopInset();
