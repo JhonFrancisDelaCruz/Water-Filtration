@@ -38,6 +38,7 @@ import {
   getUnsyncedOfflineReadings,
   clearOfflineAlert,
   clearOfflineReadings,
+  deleteOfflineReading,
   markAllOfflineAlertsRead,
   markOfflineAlertRead,
   markOfflineCyclesSynced,
@@ -1282,6 +1283,19 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     return deleted;
   }, [activeDeviceId, reloadLocalCounts]);
 
+  const deleteLocalReading = useCallback(async (readingId) => {
+    if (!activeDeviceId) return 0;
+    const result = await deleteOfflineReading(activeDeviceId, readingId);
+    if (mountedRef.current && activeDeviceIdRef.current === activeDeviceId) {
+      setOfflineReadings(result.readings);
+      setWifiApReadings((rows) => rows.filter((row) => String(row.device_reading_id || row.id) !== String(readingId)));
+      setRealtimeReadings((rows) => rows.filter((row) => String(row.device_reading_id || row.id) !== String(readingId)));
+      setSnapshot((current) => ({ ...current, readings: current.readings.filter((row) => String(row.device_reading_id || row.id) !== String(readingId)) }));
+      await reloadLocalCounts();
+    }
+    return result.deleted;
+  }, [activeDeviceId, reloadLocalCounts]);
+
   const markLocalAlertRead = useCallback(async (alertId) => {
     if (!activeDeviceId) return;
     const next = await markOfflineAlertRead(activeDeviceId, alertId);
@@ -1743,6 +1757,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     offlineReadings: scopedOfflineReadings,
     offlineAlerts: scopedOfflineAlerts,
     clearLocalHistory,
+    deleteLocalReading,
     markLocalAlertRead,
     markAllLocalAlertsRead,
     clearLocalAlert,
@@ -1761,7 +1776,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     bleStatus, bleActiveForDevice, visibleBleError, deviceLinkState, scopedBleReadings, bleSensorValid, bleSensorFault,
     bleLastReceivedAt, bleHeartbeatAt, scopedBleCycleState, scopedCycleNotification, clearCycleNotification,
     connectBle, disconnectBle, suggestBluetooth, dismissBleSuggestion,
-    scopedOfflineReadings, scopedOfflineAlerts, markLocalAlertRead,
+    scopedOfflineReadings, scopedOfflineAlerts, clearLocalHistory, deleteLocalReading, markLocalAlertRead,
     markAllLocalAlertsRead, clearLocalAlert,
     visibleUnsyncedCount, visibleSyncStatus, visibleSyncError, visibleLastCloudSyncAt, syncOfflineData,
   ]);
