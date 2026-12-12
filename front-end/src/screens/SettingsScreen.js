@@ -44,11 +44,11 @@ export default function SettingsScreen({
     offlineModeLoading,
     activeLatest,
     activeActivity,
-    bleStatus,
-    bleError,
+    wifiApStatus,
+    wifiApError,
     wifiOnline,
-    connectBle,
-    disconnectBle,
+    connectWifiAp,
+    disconnectWifiAp,
   } = useAquasense();
   const { latest: mqttLatest, now } = useMqtt();
   const {
@@ -185,39 +185,37 @@ export default function SettingsScreen({
     if (offlineModeSaving || offlineModeLoading || !user?.id) return;
     setOfflineModeSaving(true);
     setOfflineModeActionError('');
-    let startedBluetoothConnection = false;
+    let startedWifiConnection = false;
     try {
       if (enabled) {
         if (!activeDeviceId || !isOwner) {
-          throw new Error('Register and verify your AquaSense device before enabling Bluetooth Offline Mode.');
+          throw new Error('Register and verify your AquaSense device before enabling direct Wi-Fi Offline Mode.');
         }
 
-        // Persist the user's choice immediately. connectBle now shares its in-flight
-        // promise, so this waits for an existing connection attempt instead of
-        // treating "already connecting" as a successful connection.
+        // The ESP32 hosts its own Wi-Fi AP; no router or internet is needed.
         await setOfflineModeEnabled(true);
-        if (bleStatus !== 'connected') {
+        if (wifiApStatus !== 'connected') {
           setOfflineModeConnecting(true);
-          startedBluetoothConnection = true;
-          await connectBle();
+          startedWifiConnection = true;
+          await connectWifiAp();
         }
       } else {
         await setOfflineModeEnabled(false);
       }
     } catch (saveError) {
       if (enabled) {
-        // A failed BLE connection must always return the saved switch state to OFF.
+        // A failed direct Wi-Fi connection must always return the saved switch state to OFF.
         try {
           await setOfflineModeEnabled(false);
         } catch (resetError) {
           console.warn('[Offline Mode] Could not reset the saved preference', resetError?.message || resetError);
         }
-        if (startedBluetoothConnection) {
-          await disconnectBle().catch(() => {});
+        if (startedWifiConnection) {
+          await disconnectWifiAp().catch(() => {});
         }
         showDialog(
-          'Bluetooth connection failed',
-          'Offline Mode has been turned off. Turn on Bluetooth, allow Nearby Devices permission, and keep the ESP32 powered nearby before trying again.',
+          'AquaSense Wi-Fi connection failed',
+          'Offline Mode has been turned off. Keep the ESP32 powered on, enable Wi-Fi, allow Nearby Wi-Fi permission, and approve the AquaSense-ESP32 connection prompt.',
         );
       }
       setOfflineModeActionError(saveError?.message || 'Offline Mode preference could not be saved.');
@@ -317,24 +315,22 @@ export default function SettingsScreen({
         : 'Connect and verify your AquaSense device before configuring Wi-Fi.',
     );
   };
-  const bleLabel = bleStatus === 'connected'
+  const wifiApLabel = wifiApStatus === 'connected'
     ? 'Connected'
-    : bleStatus === 'reconnecting'
-      ? 'Reconnecting'
-      : bleStatus === 'connecting'
+    : wifiApStatus === 'connecting'
       ? 'Connecting'
-      : 'Disconnected';
-  const connectionLabel = connectionMode === 'bluetooth_offline'
-    ? 'Bluetooth Offline'
+      : wifiApStatus === 'error'
+        ? 'Connection lost'
+        : 'Disconnected';
+  const connectionLabel = connectionMode === 'wifi_ap_offline'
+    ? 'Direct Wi-Fi Offline'
     : connectionMode === 'wifi_online'
       ? 'Wi-Fi Online'
       : 'Disconnected';
-  const connectionTone = connectionMode === 'bluetooth_offline'
+  const connectionTone = connectionMode === 'wifi_ap_offline' || connectionMode === 'wifi_online'
     ? 'green'
-    : connectionMode === 'wifi_online'
-      ? 'green'
-      : 'red';
-  const deviceOnline = Boolean(activeDeviceId && (wifiOnline || bleStatus === 'connected'));
+    : 'red';
+  const deviceOnline = Boolean(activeDeviceId && (wifiOnline || wifiApStatus === 'connected'));
   const hasOwnedDevice = Boolean(devices.length);
   const visibleProfile = profileUserId === user?.id ? profile : null;
   const visibleProfileError = profileErrorUserId === user?.id ? profileError : '';
@@ -404,23 +400,23 @@ export default function SettingsScreen({
                 </Text>
               ) : null}
               <Text style={[styles.detailHeading, { color: palette.textStrong }]}>Troubleshooting</Text>
-              <Text style={[styles.note, { color: palette.mutedText }]}>• Offline: check USB power, router range, and 2.4 GHz Wi-Fi credentials.</Text>
+              <Text style={[styles.note, { color: palette.mutedText }]}>• Offline: connect directly to the AquaSense-ESP32 Wi-Fi network; no router is needed.</Text>
               <Text style={[styles.note, { color: palette.mutedText }]}>• No readings: check sensor wiring, calibration, and Serial Monitor logs.</Text>
-              <Text style={[styles.note, { color: palette.mutedText }]}>• BLE setup fails: enable Bluetooth permissions and keep the ESP32 powered nearby.</Text>
+              <Text style={[styles.note, { color: palette.mutedText }]}>• Direct Wi-Fi fails: enable Wi-Fi, approve the Android connection prompt, and check the ESP32 AP password.</Text>
               <Text style={[styles.note, { color: palette.mutedText }]}>• OLED blank: verify the I²C address and GPIO assignments against the device wiring.</Text>
             </ExpandedPanel>
           ) : null}
 
           <SettingRow
             palette={palette}
-            icon="bluetooth"
-            title="Bluetooth"
-            description={activeDeviceId ? 'Connection status; device communication is managed automatically.' : 'Register a device to enable BLE communication.'}
-            right={<SettingsBadge palette={palette} text={bleLabel} tone={bleStatus === 'connected' ? 'green' : 'info'} />}
+            icon="wifi"
+            title="ESP32 Direct Wi-Fi"
+            description="Connects your phone directly to AquaSense without a router."
+            right={<SettingsBadge palette={palette} text={wifiApLabel} tone={wifiApStatus === 'connected' ? 'green' : 'info'} />}
           />
-          {bleError && bleStatus !== 'connected' ? (
+          {wifiApError && wifiApStatus !== 'connected' ? (
             <Text accessibilityRole="alert" style={[styles.inlineError, { color: palette.danger }]}>
-              {bleError}
+              {wifiApError}
             </Text>
           ) : null}
 
@@ -496,11 +492,11 @@ export default function SettingsScreen({
                   offlineModeLoading
                     ? 'Loading saved preference…'
                     : offlineModeConnecting
-                      ? 'Offline Mode is ON. Connecting to ESP32 over Bluetooth…'
+                      ? 'Offline Mode is ON. Connecting directly to ESP32 Wi-Fi…'
                       : offlineModeSaving
                         ? 'Saving preference…'
                         : offlineModeEnabled
-                          ? 'Using cached readings and cycle history.'
+                          ? 'Receiving live sensor readings directly from the ESP32. No router or internet required.'
                           : 'Cloud data when available; cached data when offline.'
                 }`}
               </Text>
