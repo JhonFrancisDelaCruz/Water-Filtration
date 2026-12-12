@@ -19,10 +19,14 @@ function getNativeWifiModule() {
 
 async function requestNearbyWifiPermission() {
   if (Platform.OS !== 'android' || Number(Platform.Version) < 33) return;
-  const permission = 'android.permission.NEARBY_WIFI_DEVICES';
+  const permission = Number(Platform.Version) >= 33
+    ? 'android.permission.NEARBY_WIFI_DEVICES'
+    : PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION;
   const result = await PermissionsAndroid.request(permission, {
     title: 'Connect to AquaSense',
-    message: 'AquaSense needs permission to connect directly to your ESP32 Wi-Fi network.',
+    message: Number(Platform.Version) >= 33
+      ? 'AquaSense needs Nearby Wi-Fi permission to connect directly to your ESP32.'
+      : 'Android requires location permission to connect to a known nearby Wi-Fi device on this Android version. AquaSense does not use it to track your location.',
     buttonPositive: 'Allow',
     buttonNegative: 'Cancel',
   });
