@@ -70,7 +70,8 @@
 
 // Firmware calculates the configured NTU estimate locally.
 #ifndef TURBIDITY_NTU_CALIBRATED
-  #define TURBIDITY_NTU_CALIBRATED 1
+  // Keep NTU disabled until validated with traceable reference solutions.
+  #define TURBIDITY_NTU_CALIBRATED 0
 #endif
 
 #if TURBIDITY_NTU_CALIBRATED != 0 && TURBIDITY_NTU_CALIBRATED != 1
