@@ -891,6 +891,53 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     setWifiApSensorValid(reading?.valid === true && Number.isInteger(rawAdc) && rawAdc >= 0 && rawAdc <= 4095);
     setWifiApCycleState(cycle && typeof cycle === 'object' ? { ...cycle, device_id: deviceId } : null);
 
+    // Rebuild the phone's cycle history from the ESP32's persisted cycle state.
+    // This also restores an active/completed cycle after reinstalling the app.
+    void (async () => {
+      const startOperationId = String(cycle?.start_operation_id || '');
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(startOperationId)) return;
+      const cycleStatus = cycle?.active === true
+        ? 'in_progress'
+        : ['completed', 'cancelled'].includes(cycle?.status) ? cycle.status : null;
+      if (!cycleStatus) return;
+      const localCycles = await getOfflineCycles(deviceId);
+      const existing = localCycles.find((item) => item.start_operation_id === startOperationId);
+      const startedEpoch = Number(cycle.started_at_epoch);
+      const endedEpoch = Number(cycle.completed_at_epoch);
+      const startedAt = startedEpoch > 1700000000
+        ? new Date(startedEpoch * 1000).toISOString()
+        : existing?.started_at || receivedAt.toISOString();
+      const endedAt = endedEpoch > 1700000000
+        ? new Date(endedEpoch * 1000).toISOString()
+        : existing?.completed_at || existing?.cancelled_at || null;
+      const endOperationId = String(cycle.end_operation_id || '');
+      const nextRecord = {
+        ...(existing || {}),
+        id: existing?.id || `offline-cycle-${startOperationId}`,
+        device_id: deviceId,
+        cycle_number: Math.max(1, Number(cycle.cycle_number) || Number(existing?.cycle_number) || 1),
+        start_operation_id: startOperationId,
+        completion_operation_id: cycleStatus === 'completed' ? (endOperationId || existing?.completion_operation_id || null) : null,
+        cancellation_operation_id: cycleStatus === 'cancelled' ? (endOperationId || existing?.cancellation_operation_id || null) : null,
+        started_at: startedAt,
+        completed_at: cycleStatus === 'completed' ? endedAt : null,
+        cancelled_at: cycleStatus === 'cancelled' ? endedAt : null,
+        initial_turbidity: existing?.initial_turbidity ?? null,
+        final_turbidity: existing?.final_turbidity ?? null,
+        status: cycleStatus,
+        source_mode: 'wifi_ap_offline',
+        synced: false,
+      };
+      const unchanged = existing
+        && existing.status === nextRecord.status
+        && existing.cycle_number === nextRecord.cycle_number
+        && existing.completed_at === nextRecord.completed_at
+        && existing.cancelled_at === nextRecord.cancelled_at;
+      if (!unchanged) await upsertOfflineCycle(nextRecord);
+    })().catch((storageError) => {
+      console.warn('[Filtration] Could not restore ESP32 cycle state:', storageError?.message || storageError);
+    });
+
     if (Number.isInteger(rawAdc) && rawAdc >= 0 && rawAdc <= 4095) {
       const epoch = Number(reading.created_at_epoch);
       const createdAt = Number.isFinite(epoch) && epoch > 1700000000
@@ -942,7 +989,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     const operation = (async () => {
       const deviceId = activeDeviceId;
       if (!deviceId || !isOwner) {
-        throw new Error('Register and verify your AquaSense device before connecting to its offline Wi-Fi.');
+        throw new Error('Connect to your AquaSense ESP32 first.');
       }
       if (wifiPollTimerRef.current) {
         clearInterval(wifiPollTimerRef.current);
@@ -959,7 +1006,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
           physicalDevice = await connectToAquaSenseWifi();
         }
         if (String(physicalDevice?.device_id || '').toLowerCase() !== String(deviceId).toLowerCase()) {
-          throw new Error('The connected ESP32 does not match the device registered to this account.');
+          throw new Error('The connected Wi-Fi network belongs to a different ESP32.');
         }
         if (activeDeviceIdRef.current !== deviceId) {
           throw new Error('The selected AquaSense device changed during Wi-Fi connection.');
@@ -1546,7 +1593,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const wifiOnline = effectiveBackendStatus === 'connected' && cloudActivity.isOnline;
 
   const connectionMode = useMemo(() => {
-    // BLE is the active monitoring source only when the user explicitly enables Offline Mode.
+    // Direct ESP32 Wi-Fi is the only active monitoring source.
     if (offlineModeEnabled && wifiApStatus === 'connected') return 'wifi_ap_offline';
     if (!offlineModeEnabled && effectiveBackendStatus === 'connected') return 'wifi_online';
     return 'disconnected';
