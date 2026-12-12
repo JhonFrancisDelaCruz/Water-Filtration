@@ -105,7 +105,6 @@ String provisionedDeviceId = AQUASENSE_DEVICE_ID;
 String provisionedDeviceSecret = AQUASENSE_DEVICE_SECRET;
 uint16_t rgbMuddyAdcThreshold = CLARITY_CLOUDY_REFERENCE_ADC;
 uint16_t rgbClearAdcThreshold = CLARITY_CLEAR_REFERENCE_ADC;
-int8_t rgbStableLedState = -1; // -1 unknown, 0 red/muddy, 1 green/clear
 SemaphoreHandle_t bleInputMutex = nullptr;
 WiFiClientSecure mqttTls;
 PubSubClient mqttClient(mqttTls);
@@ -511,6 +510,10 @@ void startOfflineAccessPoint() {
   });
 
   offlineHttpServer.on("/api/v1/sensor/settings", HTTP_POST, []() {
+    if (!offlineHttpServer.hasArg("muddy_adc") || !offlineHttpServer.hasArg("clear_adc")) {
+      sendOfflineJson(400, "{\"error\":\"missing_thresholds\"}");
+      return;
+    }
     const int muddy = offlineHttpServer.arg("muddy_adc").toInt();
     const int clear = offlineHttpServer.arg("clear_adc").toInt();
     if (muddy < 0 || clear > 4095 || muddy > 4095 || clear < 0 ||
@@ -2649,25 +2652,19 @@ void setRgbColor(uint8_t r, uint8_t g, uint8_t b) {
 
 void updateRgbStatus() {
   if (provisioningActive || !latestValid || latestAdc < 0) {
-    setRgbColor(0, 0, 255); // Blue: standby, provisioning, or sensor unavailable
+    setRgbColor(0, 0, 255); // Blue: standby or unavailable sensor
     return;
   }
 
   // Higher ADC counts indicate clearer water on this SEN0189 installation.
-  // The two thresholds form a hysteresis band: readings inside it retain
-  // the last red/green state, preventing LED flicker.
-  if (rgbStableLedState < 0) {
-    const int midpoint = (static_cast<int>(rgbMuddyAdcThreshold) +
-      static_cast<int>(rgbClearAdcThreshold)) / 2;
-    rgbStableLedState = latestAdc >= midpoint ? 1 : 0;
-  } else if (rgbStableLedState == 1 && latestAdc <= rgbMuddyAdcThreshold) {
-    rgbStableLedState = 0;
-  } else if (rgbStableLedState == 0 && latestAdc >= rgbClearAdcThreshold) {
-    rgbStableLedState = 1;
+  // The middle band is blue because the physical LED has only three colors.
+  if (latestAdc >= rgbClearAdcThreshold) {
+    setRgbColor(0, 255, 0); // Green: clearer
+  } else if (latestAdc <= rgbMuddyAdcThreshold) {
+    setRgbColor(255, 0, 0); // Red: muddy
+  } else {
+    setRgbColor(0, 0, 255); // Blue: intermediate / standby
   }
-
-  if (rgbStableLedState == 1) setRgbColor(0, 255, 0); // Green: clearer
-  else setRgbColor(255, 0, 0); // Red: muddier
 }
 
 // ===================== SENSOR =====================
