@@ -72,7 +72,7 @@ export function isValidReading(value: unknown): value is ValidReading {
     return false;
   }
 
-  const adc = value.turbidity_value ?? value.raw_adc;
+  const adc = value.turbidity_value;
   if (typeof adc !== "number" || !Number.isInteger(adc) || adc < 0 || adc > 4095) return false;
   if (typeof value.ntu_calibrated !== "boolean") return false;
 
@@ -101,7 +101,7 @@ export function prepareReadingForSync(reading: ValidReading): ValidReading {
   return {
     device_id: reading.device_id,
     device_reading_id: reading.device_reading_id,
-    turbidity_value: reading.turbidity_value ?? (reading as JsonRecord).raw_adc as number,
+    turbidity_value: reading.turbidity_value,
     sensor_voltage: reading.sensor_voltage ?? null,
     ntu_value: reading.ntu_calibrated ? reading.ntu_value : null,
     ntu_calibrated: reading.ntu_calibrated,
