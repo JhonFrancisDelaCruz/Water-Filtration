@@ -14,12 +14,11 @@ const objectives = [
 ];
 
 const workflow = [
-  ['Filtration', 'Water passes through the bamboo charcoal filtration system.'],
-  ['Sensing', 'The turbidity sensor detects changes in water clarity.'],
-  ['Processing', 'The ESP32 processes the sensor readings.'],
-  ['Transmission', 'MQTT transmits the readings.'],
-  ['Storage', 'Supabase stores monitoring data.'],
-  ['Application', 'AquaSense displays readings and historical information.'],
+  ['Filtration', 'Water passes through the bamboo charcoal filter.'],
+  ['Sensing', 'The sensor reads water turbidity.'],
+  ['Processing', 'The ESP32 calculates the sensor values.'],
+  ['Connection', 'Your phone connects directly to the ESP32 over Wi-Fi.'],
+  ['Monitoring', 'AquaSense shows live readings and saves history on your phone.'],
 ];
 
 const features = [
@@ -29,7 +28,7 @@ const features = [
   ['cpu', 'Device status monitoring'],
   ['bell', 'Alerts'],
   ['refresh', 'Manual filtration cycle tracking'],
-  ['wifiOff', 'Offline functionality where supported'],
+  ['wifi', 'Direct Wi-Fi connection without a router'],
 ];
 
 const hardware = [
@@ -42,9 +41,7 @@ const hardware = [
 const software = [
   'React Native',
   'Expo',
-  'Supabase',
-  'MQTT',
-  'Bluetooth Low Energy',
+  'ESP32 local Wi-Fi',
   'Arduino C++',
 ];
 
