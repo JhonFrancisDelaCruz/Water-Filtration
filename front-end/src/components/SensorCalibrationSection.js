@@ -25,13 +25,16 @@ export default function SensorCalibrationSection() {
     saveSensorCalibrationSettings,
     clearSensorCalibrationSettings,
     wifiApStatus,
+    wifiApSensorValid,
   } = useAquasense();
   const { dark } = useTheme();
   const palette = getColors(dark);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
-  const currentAdc = readAdc(activeLatest);
+  const currentAdc = wifiApStatus === 'connected' && wifiApSensorValid
+    ? readAdc(activeLatest)
+    : null;
   const validation = validateSensorCalibration(sensorCalibration);
   const hasBothReferences = sensorCalibration?.clear_reference_adc !== null
     && sensorCalibration?.clear_reference_adc !== undefined
@@ -89,7 +92,7 @@ export default function SensorCalibrationSection() {
           {currentAdc === null ? '-- ADC' : `${currentAdc.toLocaleString()} ADC`}
         </Text>
         <Text style={[styles.hint, { color: palette.mutedText }]}>
-          {wifiApStatus === 'connected' ? 'Live from the ESP32 Wi-Fi connection.' : 'Connect to the ESP32 Wi-Fi access point to capture a sample.'}
+          {currentAdc !== null ? 'Live, valid reading from the ESP32 Wi-Fi connection.' : 'Connect to the ESP32 Wi-Fi access point and wait for a valid sensor reading before capturing.'}
         </Text>
       </View>
       <View style={styles.referenceRow}>
