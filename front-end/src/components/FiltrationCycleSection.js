@@ -37,8 +37,7 @@ export default function FiltrationCycleSection() {
   const {
     connectionMode,
     offlineModeEnabled,
-    bleStatus,
-    bleCycleState,
+    wifiApCycleState,
     isOwner,
     activeDeviceId,
     activeLatest,
@@ -102,7 +101,7 @@ export default function FiltrationCycleSection() {
   useEffect(() => {
     const timer = setTimeout(() => { void refresh(); }, 0);
     return () => clearTimeout(timer);
-  }, [refresh, bleCycleState]);
+  }, [refresh, wifiApCycleState]);
 
   const visibleCycles = cyclesDeviceId === activeDeviceId
     ? filterDeviceRecords(cycles, activeDeviceId)
@@ -150,9 +149,9 @@ export default function FiltrationCycleSection() {
   if (!activeDeviceId) {
     return (
       <Card>
-        <Text style={[styles.title, { color: colors.textStrong }]}>FILTRATION PREDICTOR</Text>
+        <Text style={[styles.title, { color: colors.textStrong }]}>Filtration Cycles</Text>
         <Text style={[styles.note, { color: colors.mutedText }]}>
-          Register an AquaSense device to track filtration cycles.
+          Connect to ESP32 to track filtration cycles.
         </Text>
       </Card>
     );
@@ -162,7 +161,7 @@ export default function FiltrationCycleSection() {
     const deviceId = activeDeviceId;
     if (!deviceId || activeDeviceIdRef.current !== deviceId) return;
     if (!isOwnerRef.current) {
-      setActionError('Verified Owner access is required.');
+      setActionError('Connect to the ESP32 first.');
       return;
     }
     if (actionInFlightRef.current === deviceId) return;
@@ -183,7 +182,7 @@ export default function FiltrationCycleSection() {
   };
 
   const startCycle = async () => {
-    if (!activeDeviceId) throw new Error('Select an authorized device first.');
+    if (!activeDeviceId) throw new Error('Connect to the ESP32 first.');
     if (activeRecords.length) {
       throw new Error('An active cycle is already recorded. Refresh cycle data before starting another.');
     }
@@ -191,7 +190,7 @@ export default function FiltrationCycleSection() {
       deviceId: activeDeviceId,
       isOwner,
       offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
-      keepConnected: bleStatus === 'connected',
+      keepConnected: false,
       latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
     });
   };
@@ -266,8 +265,8 @@ export default function FiltrationCycleSection() {
 
       <Text style={[styles.explanation, { color: colors.mutedText }]}>
         {passTarget === null
-          ? 'No pass target is configured. The cycle count is not estimated from NTU.'
-          : 'Count uses the configured manual-pass target and completed cycle records.'}
+          ? 'No pass target is set.'
+          : 'Based on completed manual filtration cycles.'}
       </Text>
 
       <View style={styles.stepper}>
@@ -319,7 +318,7 @@ export default function FiltrationCycleSection() {
 
       <View style={[styles.subStatus, { borderBottomColor: colors.divider }]}>
         <Text style={[styles.subStatusText, { color: colors.mutedText }]}>
-          {visibleLoading ? 'Loading completed passes…' : `${completedValue} completed`}
+          {visibleLoading ? 'Loading cycles…' : `${completedValue} completed`}
         </Text>
         <Text style={[styles.subStatusText, styles.subStatusRight, { color: colors.textStrong }]}>
           {activeCycle
@@ -332,7 +331,7 @@ export default function FiltrationCycleSection() {
 
       {activeCycle ? (
         <Text style={[styles.instruction, { color: colors.textStrong }]}>
-          Filter the water manually. Do not remove it immediately.
+          Complete the filtration manually, then tap Complete Cycle.
         </Text>
       ) : null}
 
