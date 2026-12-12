@@ -510,6 +510,15 @@ void startOfflineAccessPoint() {
     body += ",\"raw_adc_instant\":" + String(latestRawAdc);
     body += ",\"spread\":" + String(latestSpread);
     body += ",\"valid\":" + String(latestValid ? "true" : "false");
+    const bool hasNtu = TURBIDITY_NTU_CALIBRATED && latestValid &&
+      std::isfinite(latestNtu) && latestNtu >= 0.0f && latestNtu <= AQUASENSE_NTU_MAX_VALUE;
+    body += ",\"ntu_value\":";
+    body += hasNtu ? String(latestNtu, 2) : "null";
+    body += ",\"ntu_calibrated\":" + String(hasNtu ? "true" : "false");
+    body += ",\"sensor_voltage\":";
+    body += std::isfinite(latestSensorV) ? String(latestSensorV, 3) : "null";
+    body += ",\"clarity_percentage\":";
+    body += std::isfinite(latestClarityPercentage) ? String(latestClarityPercentage, 2) : "null";
     body += ",\"water_status\":\"" + String(latestStatusStr) + "\"";
     body += ",\"data_source\":\"physical_sensor\"";
     body += ",\"created_at_epoch\":" + String(isTimeSynced() ? static_cast<unsigned long>(time(nullptr)) : 0UL);
