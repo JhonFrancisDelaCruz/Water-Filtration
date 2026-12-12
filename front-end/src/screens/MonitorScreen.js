@@ -1,14 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import Badge from '../components/Badge';
 import ConnectionBanner from '../components/ConnectionBanner';
 import FiltrationCycleSection from '../components/FiltrationCycleSection';
 import NoDeviceState from '../components/NoDeviceState';
 import SensorMeasurementCards from '../components/SensorMeasurementCards';
+import TurbidityChart from '../components/TurbidityChart';
 import { useSafeTopInset } from '../components/Header';
 import { getColors, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
-import { normalizeCalibratedNtuValue } from '../services/ntuMeasurements';
 import { selectLatestSensorReading } from '../services/sensorReadings';
 
 export default function MonitorScreen({ onOpenCalibration }) {
@@ -30,8 +30,23 @@ export default function MonitorScreen({ onOpenCalibration }) {
   }, []);
 
   const latest = activeDeviceId ? selectLatestSensorReading(activeReadings, nowMs) : null;
-  const ntuValue = normalizeCalibratedNtuValue(latest);
-
+  const chartData = useMemo(() => activeReadings
+    .map((reading) => {
+      const rawValue = reading?.raw_adc ?? reading?.turbidity_value ?? reading?.adc;
+      const adc = rawValue === null || rawValue === undefined || rawValue === ''
+        ? NaN : Number(rawValue);
+      const timestamp = reading?.created_at;
+      if (!Number.isInteger(adc) || adc < 0 || adc > 4095
+          || !Number.isFinite(Date.parse(timestamp || ''))) return null;
+      return {
+        id: reading.device_reading_id || reading.id,
+        timestamp,
+        value: adc,
+      };
+    })
+    .filter(Boolean)
+    .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp)),
+  [activeReadings]);
 
   const connected = wifiApStatus === 'connected';
 
@@ -62,11 +77,27 @@ export default function MonitorScreen({ onOpenCalibration }) {
       </View>
 
       <ConnectionBanner />
-      <SensorMeasurementCards reading={latest} onOpenCalibration={onOpenCalibration} />
+      <SensorMeasurementCards reading={latest} />
 
-
-
-
+      <View style={[styles.chartCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <View style={styles.chartHeading}>
+          <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Live Sensor Trend</Text>
+          <Text style={[styles.chartSubtitle, { color: palette.mutedText }]}>Raw ADC · 0–4095</Text>
+        </View>
+        {chartData.length ? (
+          <TurbidityChart
+            data={chartData}
+            unit="ADC"
+            minValue={0}
+            maxValue={4095}
+            maxGapMs={300000}
+          />
+        ) : (
+          <Text style={[styles.chartEmpty, { color: palette.mutedText }]}>
+            Waiting for real sensor readings from the ESP32.
+          </Text>
+        )}
+      </View>
 
       <View style={{ marginHorizontal: 12, marginTop: 12 }}>
         <FiltrationCycleSection />
@@ -81,4 +112,9 @@ const styles = StyleSheet.create({
   header: { marginHorizontal: 14, marginBottom: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { fontSize: 24, fontWeight: '700' },
   subtitle: { fontSize: 11, marginTop: 3 },
+  chartCard: { marginHorizontal: 12, marginTop: 12, padding: 14, borderWidth: 1, borderRadius: 12 },
+  chartHeading: { marginBottom: 10 },
+  chartTitle: { fontSize: 14, fontWeight: '700' },
+  chartSubtitle: { fontSize: 10, marginTop: 3 },
+  chartEmpty: { fontSize: 11, lineHeight: 17, paddingVertical: 28, textAlign: 'center' },
 });
