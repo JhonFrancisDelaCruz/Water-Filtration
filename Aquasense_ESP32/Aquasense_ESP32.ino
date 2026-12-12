@@ -105,6 +105,7 @@ String provisionedDeviceId = AQUASENSE_DEVICE_ID;
 String provisionedDeviceSecret = AQUASENSE_DEVICE_SECRET;
 uint16_t rgbMuddyAdcThreshold = CLARITY_CLOUDY_REFERENCE_ADC;
 uint16_t rgbClearAdcThreshold = CLARITY_CLEAR_REFERENCE_ADC;
+int8_t rgbStableLedState = -1; // -1 unknown, 0 red/muddy, 1 green/clear
 SemaphoreHandle_t bleInputMutex = nullptr;
 WiFiClientSecure mqttTls;
 PubSubClient mqttClient(mqttTls);
@@ -2647,19 +2648,26 @@ void setRgbColor(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 void updateRgbStatus() {
-  if (!latestValid || latestAdc < 0) {
-    setRgbColor(0, 0, 255); // Blue: sensor unavailable / standby
+  if (provisioningActive || !latestValid || latestAdc < 0) {
+    setRgbColor(0, 0, 255); // Blue: standby, provisioning, or sensor unavailable
     return;
   }
-  // This SEN0189 installation uses higher ADC counts for clearer water.
-  // Keep a neutral blue transition band to avoid rapid red/green switching.
-  if (latestAdc >= rgbClearAdcThreshold) {
-    setRgbColor(0, 255, 0); // Green: clearer than configured threshold
-  } else if (latestAdc <= rgbMuddyAdcThreshold) {
-    setRgbColor(255, 0, 0); // Red: muddier than configured threshold
-  } else {
-    setRgbColor(0, 0, 255); // Blue: between the two thresholds
+
+  // Higher ADC counts indicate clearer water on this SEN0189 installation.
+  // The two thresholds form a hysteresis band: readings inside it retain
+  // the last red/green state, preventing LED flicker.
+  if (rgbStableLedState < 0) {
+    const int midpoint = (static_cast<int>(rgbMuddyAdcThreshold) +
+      static_cast<int>(rgbClearAdcThreshold)) / 2;
+    rgbStableLedState = latestAdc >= midpoint ? 1 : 0;
+  } else if (rgbStableLedState == 1 && latestAdc <= rgbMuddyAdcThreshold) {
+    rgbStableLedState = 0;
+  } else if (rgbStableLedState == 0 && latestAdc >= rgbClearAdcThreshold) {
+    rgbStableLedState = 1;
   }
+
+  if (rgbStableLedState == 1) setRgbColor(0, 255, 0); // Green: clearer
+  else setRgbColor(255, 0, 0); // Red: muddier
 }
 
 // ===================== SENSOR =====================
