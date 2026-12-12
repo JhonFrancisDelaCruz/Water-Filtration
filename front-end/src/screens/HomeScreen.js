@@ -12,7 +12,6 @@ import { getColors, shadow, useTheme } from '../constants/theme';
 import { useAquasense } from '../services/useAquasense';
 import { useMqtt } from '../services/useMqtt';
 import { isBackendConfigured } from '../services/supabase';
-import { normalizeNtuValue } from '../services/ntuMeasurements';
 import {
   isSensorReadingStale,
   isValidSensorReading,
@@ -42,8 +41,8 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
     activeActivity: activity,
     connectionMode,
     offlineModeEnabled,
-    bleSensorValid,
-    bleSensorFault,
+    wifiApSensorValid,
+    wifiApError,
     loading,
     error,
     activeDeviceId,
@@ -52,7 +51,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
   const { readings: mqttReadings, status: mqttStatus } = useMqtt();
   const [nowMs, setNowMs] = useState(0);
   const [retrying, setRetrying] = useState(false);
-  const isBleMode = connectionMode === 'bluetooth_offline';
+  const isDirectWifiMode = connectionMode === 'wifi_ap_offline';
   const useCachedData = offlineModeEnabled || (connectionMode !== 'wifi_online' && mqttStatus !== 'connected');
 
   useEffect(() => {
@@ -67,9 +66,9 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
 
   const readings = useMemo(() => {
     if (!activeDeviceId) return [];
-    if (isBleMode || offlineModeEnabled) return storedReadings;
+    if (isDirectWifiMode || offlineModeEnabled) return storedReadings;
     return mergeSensorReadings(storedReadings, mqttReadings);
-  }, [activeDeviceId, isBleMode, offlineModeEnabled, storedReadings, mqttReadings]);
+  }, [activeDeviceId, isDirectWifiMode, offlineModeEnabled, storedReadings, mqttReadings]);
   const latest = activeDeviceId && nowMs > 0
     ? selectLatestSensorReading(readings, nowMs)
     : null;
@@ -83,27 +82,30 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
           && isValidSensorReading(reading, nowMs)
           && timestamp <= nowMs + 60000;
       })
-      .filter((reading) => normalizeNtuValue(reading.ntu_value) !== null)
+      .filter((reading) => {
+        const adc = Number(reading.turbidity_value ?? reading.raw_adc);
+        return Number.isInteger(adc) && adc >= 0 && adc <= 4095;
+      })
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
       .map((reading) => ({
         id: reading.device_reading_id || reading.id,
         device_reading_id: reading.device_reading_id,
         timestamp: reading.created_at,
-        value: normalizeNtuValue(reading.ntu_value),
+        value: Number(reading.turbidity_value ?? reading.raw_adc),
         water_status: reading.water_status,
       }));
     return actualPoints;
   }, [readings, nowMs]);
-  const deviceBadgeText = isBleMode
-    ? (bleSensorValid || !bleSensorFault ? 'BLE Connected' : bleSensorFault)
+  const deviceBadgeText = isDirectWifiMode
+    ? (wifiApSensorValid ? 'Wi-Fi Connected' : wifiApError || 'Sensor unavailable')
     : activity.isOnline
       ? 'Connected'
       : latest
         ? 'Device Offline'
         : 'Waiting for data';
   const graphReadingAge = latest && isSensorReadingStale(latest, nowMs)
-    ? `Stale ${isBleMode ? 'Bluetooth' : useCachedData ? 'cached' : 'live'}`
-    : isBleMode ? 'Bluetooth' : useCachedData ? 'Cached' : 'Live';
+    ? `Stale ${isDirectWifiMode ? 'direct Wi-Fi' : useCachedData ? 'cached' : 'live'}`
+    : isDirectWifiMode ? 'Direct Wi-Fi' : useCachedData ? 'Cached' : 'Live';
   const retryReading = async () => {
     if (retrying) return;
     setRetrying(true);
@@ -135,9 +137,9 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
       <View style={styles.readingMeta}>
         <Text style={[styles.timestamp, { color: palette.mutedText }]}>
           {latest
-            ? `Last updated · ${isBleMode ? 'Bluetooth' : useCachedData ? 'Cached' : 'Live'}: ${new Date(latest.created_at).toLocaleString()}`
-            : isBleMode
-              ? 'Waiting for BLE sensor notification...'
+            ? `Last updated · ${isDirectWifiMode ? 'Direct Wi-Fi' : useCachedData ? 'Cached' : 'Live'}: ${new Date(latest.created_at).toLocaleString()}`
+            : isDirectWifiMode
+              ? 'Waiting for ESP32 Wi-Fi sensor readings...'
               : loading
                 ? 'Loading sensor readings...'
                 : error
@@ -151,22 +153,22 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
           label="Device"
           value={device?.device_name || 'Aquasense'}
           badge={deviceBadgeText}
-          tone={isBleMode ? (bleSensorFault ? 'yellow' : 'green') : activity.isOnline ? 'green' : latest ? 'red' : 'info'}
+          tone={isDirectWifiMode ? (wifiApSensorValid ? 'green' : 'yellow') : activity.isOnline ? 'green' : latest ? 'red' : 'info'}
         />
         <SummaryCard icon="clock" label="Last Reading" value={latest ? new Date(latest.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : loading ? 'Loading' : '--'} badge={latest ? new Date(latest.created_at).toLocaleDateString() : 'No reading'} tone={latest ? 'info' : 'red'} />
       </View>
       <View style={[styles.chartCard, !dark && shadow, { backgroundColor: palette.card, borderColor: palette.border, borderWidth: 1 }]}>
         <Text style={[styles.chartTitle, { color: palette.textStrong }]}>Turbidity Trend</Text>
         <Text style={[styles.chartSub, { color: palette.mutedText }]}>
-          {isBleMode
-            ? `${graphReadingAge} sensor readings · ${chartData.length} points`
+          {isDirectWifiMode
+            ? `${graphReadingAge} raw ADC readings · ${chartData.length} points`
             : error || (!isBackendConfigured
               ? 'Configure Supabase to connect to sensor data'
               : !activeDeviceId
                 ? 'Select an authorized device to view sensor data'
               : `${graphReadingAge} sensor readings · ${chartData.length} points`)}
         </Text>
-        {error && !isBleMode ? (
+        {error && !isDirectWifiMode ? (
           <Button
             title="Retry sensor data"
             icon="refresh"
@@ -183,14 +185,14 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
             <TurbidityChart
               key={activeDeviceId}
               data={chartData}
-              unit="NTU"
-              maxValue={3000}
+              unit="ADC"
+              maxValue={4095}
               lineColor="#16A34A"
             />
           ) : (
             <Text style={[styles.chartSub, { color: palette.mutedText }]}>
-              {isBleMode
-                ? 'Waiting for Bluetooth readings from ESP32-S3...'
+              {isDirectWifiMode
+                ? 'Waiting for raw ADC readings from ESP32-S3...'
                 : loading
                   ? 'Loading recent readings...'
                   : error
@@ -203,7 +205,7 @@ export default function HomeScreen({ onRegisterDevice, onOpenCalibration }) {
         </View>
       </View>
       <Text style={[styles.chartSub, { color: palette.mutedText, textAlign: 'center', marginHorizontal: 18, marginTop: 10 }]}>
-        NTU values come directly from the ESP32 firmware. Status labels use your measured clean-water and muddy-water voltage references.
+        The graph shows real 12-bit ADC readings from the physical sensor. NTU is not displayed as measured until a validated calibration is available.
       </Text>
     </ScrollView>
   );
