@@ -526,7 +526,7 @@ export function DeviceProvider({ children }) {
     };
   }, [loadDevices, refreshSelectedDevice]);
 
-  const isAuthenticated = true;
+  const isAuthenticated = false;
   const offlineModeEnabled = offlineModeState.userId === LOCAL_SCOPE && offlineModeState.enabled;
   const offlineModeLoading = offlineModeState.userId === LOCAL_SCOPE && offlineModeState.loading;
   const offlineModeError = offlineModeState.userId === LOCAL_SCOPE ? offlineModeState.error : '';
