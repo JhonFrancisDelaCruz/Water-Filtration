@@ -1,6 +1,7 @@
 // AquaSense - ESP32-S3 analog turbidity monitor -> EMQX Cloud -> Supabase
 
 #include <WiFi.h>
+#include <WebServer.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
@@ -105,6 +106,8 @@ String provisionedDeviceSecret = AQUASENSE_DEVICE_SECRET;
 SemaphoreHandle_t bleInputMutex = nullptr;
 WiFiClientSecure mqttTls;
 PubSubClient mqttClient(mqttTls);
+WebServer offlineHttpServer(80);
+bool offlineHttpServerReady = false;
 String deviceMqttTopic =
   String("aquasense/devices/") + AQUASENSE_DEVICE_ID + "/turbidity";
 
@@ -289,6 +292,9 @@ unsigned long lastOledMs = 0;
 
 // ===================== FUNCTION DECLARATIONS =====================
 void connectWiFi();
+void startOfflineAccessPoint();
+void handleOfflineHttpRequests();
+void sendOfflineJson(int statusCode, const String& body);
 void startBleProvisioning();
 void serviceBleProvisioning();
 void serviceBleTimeSync();
@@ -447,14 +453,16 @@ void setup() {
   Serial.printf("[INFO] Analog-only sensor input on GPIO%d; status=%s until configured calibration limits are supplied.\n",
                 SENSOR_PIN, TURBIDITY_CALIBRATED ? "calibrated" : "uncalibrated");
   Serial.println("[INFO] NTU reporting is disabled until the conversion is validated with known-NTU reference solutions.");
+  startOfflineAccessPoint();
   if (savedSsid.length()) connectWiFi();
-  else Serial.println("[WIFI] Not configured. Open Settings in the app to provision Wi-Fi over BLE.");
+  else Serial.println("[WIFI] No internet network configured. Offline AP remains available.");
 }
 
 void loop() {
   handleProvisioningSerial();
   readTurbiditySensor();
   checkWiFiConnection();
+  handleOfflineHttpRequests();
   serviceBleAdvertising();
   serviceBleTimeSync();
   serviceBleProvisioning();
@@ -472,8 +480,76 @@ void loop() {
 
 // ===================== WI-FI & BLE (CORE 4.0) =====================
 
+void sendOfflineJson(int statusCode, const String& body) {
+  offlineHttpServer.sendHeader("Access-Control-Allow-Origin", "*");
+  offlineHttpServer.sendHeader("Cache-Control", "no-store");
+  offlineHttpServer.send(statusCode, "application/json", body);
+}
+
+void startOfflineAccessPoint() {
+  WiFi.mode(WIFI_AP_STA);
+  const bool started = WiFi.softAP(AQUASENSE_AP_SSID, AQUASENSE_AP_PASSWORD);
+  if (!started) {
+    Serial.println("[AP] Failed to start AquaSense offline hotspot");
+    return;
+  }
+
+  offlineHttpServer.on("/api/v1/status", HTTP_GET, []() {
+    const bool sensorReady = latestAdc >= 0;
+    String body = "{\"connected\":true,\"sensor_connected\":";
+    body += sensorReady ? "true" : "false";
+    body += ",\"wifi_ap\":true,\"internet\":";
+    body += WiFi.status() == WL_CONNECTED ? "true" : "false";
+    body += "}";
+    sendOfflineJson(200, body);
+  });
+
+  offlineHttpServer.on("/api/v1/readings/current", HTTP_GET, []() {
+    String body = "{\"device_id\":\"" + provisionedDeviceId + "\",";
+    body += "\"raw_adc\":" + String(latestAdc);
+    body += ",\"raw_adc_instant\":" + String(latestRawAdc);
+    body += ",\"spread\":" + String(latestSpread);
+    body += ",\"valid\":" + String(latestValid ? "true" : "false");
+    body += ",\"water_status\":\"" + String(latestStatusStr) + "\"";
+    body += ",\"data_source\":\"physical_sensor\"";
+    body += ",\"created_at_epoch\":" + String(isTimeSynced() ? static_cast<unsigned long>(time(nullptr)) : 0UL);
+    body += "}";
+    sendOfflineJson(latestAdc >= 0 ? 200 : 503, body);
+  });
+
+  offlineHttpServer.on("/api/v1/device", HTTP_GET, []() {
+    String body = "{\"device_id\":\"" + provisionedDeviceId + "\"";
+    body += ",\"name\":\"AquaSense-ESP32\",\"firmware\":\"esp32-s3\"";
+    body += ",\"ap_ssid\":\"" + String(AQUASENSE_AP_SSID) + "\"";
+    body += ",\"ap_ip\":\"" + WiFi.softAPIP().toString() + "\"}";
+    sendOfflineJson(200, body);
+  });
+
+  offlineHttpServer.on("/api/v1/cycles", HTTP_GET, []() {
+    String body = "{\"active\":";
+    body += localCycleActive ? "true" : "false";
+    body += ",\"cycle_number\":" + String(localCycleNumber);
+    body += ",\"status\":\"" + localCycleState + "\"";
+    body += ",\"started_at_epoch\":" + String(localCycleStartedEpoch);
+    body += ",\"completed_at_epoch\":" + String(localCycleEndedEpoch);
+    body += "}";
+    sendOfflineJson(200, body);
+  });
+
+  offlineHttpServer.onNotFound([]() {
+    sendOfflineJson(404, "{\"error\":\"not_found\"}");
+  });
+  offlineHttpServer.begin();
+  offlineHttpServerReady = true;
+  Serial.printf("[AP] %s started at %s\n", AQUASENSE_AP_SSID, WiFi.softAPIP().toString().c_str());
+}
+
+void handleOfflineHttpRequests() {
+  if (offlineHttpServerReady) offlineHttpServer.handleClient();
+}
+
 void connectWiFi() {
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(WIFI_AP_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(savedSsid.c_str(), savedPassword.c_str());
   lastWifiAttemptMs = millis();
