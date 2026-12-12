@@ -9,7 +9,11 @@ This app uses [Expo](https://expo.dev).
 
 ## Sensor data display
 
-The ESP32 firmware calculates the NTU value locally from its internal ADC and voltage samples. MQTT, BLE, offline storage, Supabase, charts, and history use only that numeric firmware-produced NTU value. ADC, voltage, and clarity-percentage fields are not transmitted or stored. The app never recalculates NTU..
+AquaSense displays real ADC readings from the physical SEN0189 sensor and calculates a relative clarity percentage from the configured ADC reference points. NTU is deliberately disabled until the sensor is validated against traceable NTU reference solutions. Raw ADC values are not NTU and must never be presented as a drinking-water safety result.
+
+## Current offline Android mode
+
+The current app entry point uses the local ESP32 Wi-Fi access point and stores reading history on the phone with AsyncStorage. Connect the phone directly to the AquaSense-ESP32 hotspot; no home router or internet connection is required for live local monitoring. Android 10 or newer is required for the app's direct Wi-Fi connection module. The firmware retains legacy BLE/cloud code for compatibility, so this does not mean every legacy integration has been removed.
 
 ## Get started
 
