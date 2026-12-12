@@ -1308,9 +1308,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     const deviceId = activeDeviceId;
     requestEpoch.current.invalidate();
     void disconnectWifiAp();
-    setWifiApReadings([]);
-    setWifiApLastReceivedAt(null);
-    setWifiApCycleState(null);
     bleBoundDeviceIdRef.current = '';
     syncDeviceIdRef.current = deviceId;
     previousDeviceOnlineRef.current = null;
@@ -1325,6 +1322,9 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     void disconnectDevice().catch(() => {});
 
     Promise.resolve().then(() => {
+      setWifiApReadings([]);
+      setWifiApLastReceivedAt(null);
+      setWifiApCycleState(null);
       setSnapshot({ device: null, readings: [] });
       errorDeviceIdRef.current = deviceId;
       lastSyncedDeviceIdRef.current = deviceId;
