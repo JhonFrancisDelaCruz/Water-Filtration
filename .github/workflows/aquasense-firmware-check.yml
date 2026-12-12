@@ -22,6 +22,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Compile and run native firmware policy/math tests
+        working-directory: Aquasense_ESP32
+        run: |
+          set -euo pipefail
+          for test_source in tests/*_test.cpp; do
+            test_name="$(basename "$test_source" .cpp)"
+            g++ -std=c++17 -Wall -Wextra -Werror -UNDEBUG "$test_source" -o "/tmp/$test_name"
+            "/tmp/$test_name"
+          done
+
       - name: Install Arduino CLI
         uses: arduino/setup-arduino-cli@v2
 
