@@ -49,6 +49,7 @@ export default function SettingsScreen({
     wifiOnline,
     connectWifiAp,
     disconnectWifiAp,
+    disconnectBle,
   } = useAquasense();
   const { latest: mqttLatest, now } = useMqtt();
   const {
@@ -66,7 +67,7 @@ export default function SettingsScreen({
       : (mqttLatest || activeLatest);
   const activity = !activeDeviceId
     ? { lastSeen: null, isOnline: false }
-    : connectionMode === 'bluetooth_offline'
+    : connectionMode === 'wifi_ap_offline'
       ? activeActivity
       : getDeviceActivity(device, latest, now);
   const [offlineModeSaving, setOfflineModeSaving] = useState(false);
@@ -269,6 +270,7 @@ export default function SettingsScreen({
           await clearCachedAdminAuthorization(user.id, deviceId);
         }
       }
+      await disconnectWifiAp();
       await disconnectBle();
       await onSignOut();
       setSigningOut(false);
