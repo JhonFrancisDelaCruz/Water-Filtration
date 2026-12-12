@@ -37,6 +37,7 @@ export default function MonitorScreen({ onRegisterDevice, onOpenCalibration }) {
     connectionMode,
     offlineModeEnabled,
     wifiOnline,
+    wifiApStatus,
     wifiApSensorValid,
     wifiApError,
     loading,
