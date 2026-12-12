@@ -48,6 +48,7 @@ export function parseBleTurbidityPayload(raw) {
     && Number.isFinite(ntuValue)
     && ntuValue >= 0
     && ntuValue <= 3000;
+  if (validFlag === '1' && (version3 || version4) && !ntuCalibrated) return null;
 
   const createdAt = Number.isFinite(epoch) && epoch > 1700000000
     ? new Date(epoch * 1000).toISOString()
