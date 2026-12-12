@@ -43,6 +43,7 @@ import {
   lookupProvisionedDevice,
 } from '../services/deviceClaims';
 import { supabase } from '../services/supabase';
+import { connectToAquaSenseWifi, disconnectAquaSenseWifi } from '../services/esp32Wifi';
 
 const PAIRING_TTL_MS = 120000;
 
@@ -215,7 +216,19 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
         return;
       }
 
-      setStatus('Registering device ownership…');
+      setStatus('Connecting directly to the ESP32 Wi-Fi network…');
+      let physicalDevice;
+      try {
+        physicalDevice = await connectToAquaSenseWifi();
+        if (normalizeDeviceId(physicalDevice?.device_id) !== claimPayload.deviceId) {
+          throw new Error('The connected ESP32 does not match the device ID in this QR label.');
+        }
+        setStatus('ESP32 identity verified over direct Wi-Fi. Completing secure Owner registration…');
+      } finally {
+        await disconnectAquaSenseWifi();
+      }
+
+      setStatus('Registering device ownership with AquaSense…');
       claimResult = await claimDeviceByQr(
         claimPayload.deviceId,
         claimPayload.claimToken,
@@ -520,7 +533,7 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
       </Pressable>
       <Text style={[styles.title, { color: palette.textStrong }]}>Register Device</Text>
       <Text style={[styles.subtitle, { color: palette.mutedText }]}>
-        Scan a device QR code or connect securely to a nearby AquaSense device using Bluetooth.
+        Scan the secure device QR label, then verify the ESP32 directly over its own Wi-Fi network. No router or Bluetooth is required.
       </Text>
 
       {(isOffline || !session?.access_token) && devices.length === 0 ? (
@@ -582,7 +595,7 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
             <Card style={styles.pad}>
               <Text style={[styles.sectionTitle, { color: palette.textStrong }]}>Choose a registration method</Text>
               <Text style={[styles.note, { color: palette.mutedText }]}>
-                Scan the secure QR label supplied with your AquaSense device, or register it using Bluetooth.
+                Scan the secure QR label supplied with your AquaSense device. The app verifies the physical ESP32 over its direct Wi-Fi access point.
               </Text>
               <Button
                 title="Scan QR Code"
@@ -594,20 +607,6 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
                 }}
                 style={styles.primaryAction}
               />
-              <Button
-                title="Register Using Bluetooth"
-                icon="bluetooth"
-                variant="ghost"
-                disabled={busy}
-                onPress={() => {
-                  setExpectedDeviceId('');
-                  setNearbyDevices([]);
-                  setError('');
-                  setStatus('');
-                  void scanDevices(true);
-                }}
-                style={styles.primaryAction}
-              />
             </Card>
           ) : null}
 
@@ -615,7 +614,7 @@ export default function DeviceOnboardingScreen({ onBack, onSelected }) {
             <Card style={styles.pad}>
               <Text style={[styles.sectionTitle, { color: palette.textStrong }]}>Scan QR Code</Text>
               <Text style={[styles.note, { color: palette.mutedText }]}>
-                The QR code contains a one-time claim credential. Supabase verifies it and assigns the device to your account; Bluetooth is not needed.
+                The QR code contains a one-time claim credential. AquaSense first connects directly to the ESP32 access point and verifies its device ID, then Supabase assigns ownership. No router or Bluetooth is needed.
               </Text>
               {cameraPermission?.granted ? (
                 <View style={[styles.cameraFrame, { borderColor: palette.border }]}>
