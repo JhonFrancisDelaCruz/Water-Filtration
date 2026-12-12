@@ -9,7 +9,7 @@ import {
   mergeCachedCycles,
   mergeCachedReadings,
 } from './offlineCache';
-import { selectRepresentativeNtuReadings } from './sensorReadings';
+import { selectRepresentativeSensorReadings } from './sensorReadings';
 import {
   normalizeCalibratedNtuValue,
   normalizeNtuValue,
@@ -289,7 +289,7 @@ export async function queryOfflineRepresentativeReadings({ deviceId, from, to, m
       return Number.isFinite(time) && time >= fromMs && time <= toMs;
     })
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
-  return selectRepresentativeNtuReadings(filtered, maxPoints);
+  return selectRepresentativeSensorReadings(filtered, maxPoints, 'turbidity_value', 4095);
 }
 
 // ---- Offline Filtration Cycles ----
