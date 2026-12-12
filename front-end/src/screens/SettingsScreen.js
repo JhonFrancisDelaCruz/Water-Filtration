@@ -88,7 +88,6 @@ export default function SettingsScreen({ onOpenAbout }) {
     wifiApStatus,
     wifiApError,
     connectWifiAp,
-    sensorCalibrationError,
   } = useAquasense();
   const [connecting, setConnecting] = useState(false);
   const [actionError, setActionError] = useState('');
