@@ -4,7 +4,11 @@ export type JsonRecord = Record<string, unknown>;
 export type ValidReading = JsonRecord & {
   device_id: string;
   device_reading_id: string;
-  ntu_value: number;
+  turbidity_value: number;
+  sensor_voltage: number | null;
+  ntu_value: number | null;
+  ntu_calibrated: boolean;
+  clarity_percentage: number | null;
   water_status: string;
   created_at: string;
 };
@@ -68,17 +72,40 @@ export function isValidReading(value: unknown): value is ValidReading {
     return false;
   }
 
-  return typeof value.ntu_value === "number"
-    && Number.isFinite(value.ntu_value)
-    && value.ntu_value >= 0
-    && value.ntu_value <= 3000;
+  const adc = value.turbidity_value ?? value.raw_adc;
+  if (typeof adc !== "number" || !Number.isInteger(adc) || adc < 0 || adc > 4095) return false;
+  if (typeof value.ntu_calibrated !== "boolean") return false;
+
+  const voltage = value.sensor_voltage;
+  const clarity = value.clarity_percentage;
+  const ntu = value.ntu_value;
+  const validVoltage = voltage === null || (
+    typeof voltage === "number" && Number.isFinite(voltage) && voltage >= 0 && voltage <= 5
+  );
+  const validClarity = clarity === null || (
+    typeof clarity === "number" && Number.isFinite(clarity) && clarity >= 0 && clarity <= 100
+  );
+  if (!validVoltage || !validClarity) return false;
+
+  if (value.ntu_calibrated) {
+    return typeof ntu === "number"
+      && Number.isFinite(ntu)
+      && ntu >= 0
+      && ntu <= 3000
+      && typeof voltage === "number";
+  }
+  return ntu === null || ntu === undefined;
 }
 
 export function prepareReadingForSync(reading: ValidReading): ValidReading {
   return {
     device_id: reading.device_id,
     device_reading_id: reading.device_reading_id,
-    ntu_value: reading.ntu_value,
+    turbidity_value: reading.turbidity_value ?? (reading as JsonRecord).raw_adc as number,
+    sensor_voltage: reading.sensor_voltage ?? null,
+    ntu_value: reading.ntu_calibrated ? reading.ntu_value : null,
+    ntu_calibrated: reading.ntu_calibrated,
+    clarity_percentage: reading.clarity_percentage ?? null,
     water_status: reading.water_status,
     created_at: reading.created_at,
   };
