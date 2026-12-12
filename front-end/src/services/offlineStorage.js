@@ -134,6 +134,19 @@ export async function clearOfflineReadings(deviceId) {
   });
 }
 
+export async function deleteOfflineReading(deviceId, readingId) {
+  const scopedDeviceId = requireDeviceId(deviceId);
+  const targetId = String(readingId || '');
+  if (!targetId) throw new Error('Choose a saved reading to delete.');
+  return serialize(async () => {
+    const current = await readDeviceRows(READINGS_KEY, scopedDeviceId);
+    const next = current.filter((row) => String(row.device_reading_id || row.id) !== targetId);
+    const deleted = current.length - next.length;
+    if (deleted) await writeDeviceRows(READINGS_KEY, scopedDeviceId, next);
+    return { readings: next, deleted };
+  });
+}
+
 export async function cacheCloudReadings(deviceId, readings) {
   const scopedDeviceId = requireDeviceId(deviceId);
   return serialize(async () => {
