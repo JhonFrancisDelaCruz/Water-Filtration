@@ -27,6 +27,7 @@ class AquasenseAdminCryptoModule : Module() {
   @Volatile private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
   @Volatile private var activeWifiManager: ConnectivityManager? = null
   @Volatile private var activeWifiConnected = false
+  @Volatile private var activeWifiNetwork: Network? = null
 
   override fun definition() = ModuleDefinition {
     Name("AquasenseAdminCrypto")
@@ -88,6 +89,7 @@ class AquasenseAdminCryptoModule : Module() {
             if (manager.bindProcessToNetwork(network)) {
               settled.set(true)
               activeWifiManager = manager
+              activeWifiNetwork = network
               activeWifiConnected = true
               promise.resolve(mapOf("connected" to true, "ssid" to ssid, "localOnly" to true))
             } else if (settled.compareAndSet(false, true)) {
@@ -108,6 +110,7 @@ class AquasenseAdminCryptoModule : Module() {
             if (activeWifiManager === manager) {
               manager.bindProcessToNetwork(null)
               activeWifiConnected = false
+              activeWifiNetwork = null
               activeWifiCallback = null
               try { manager.unregisterNetworkCallback(this) } catch (_: Exception) {}
             }
@@ -128,6 +131,7 @@ class AquasenseAdminCryptoModule : Module() {
       val callback = activeWifiCallback
       activeWifiCallback = null
       activeWifiConnected = false
+      activeWifiNetwork = null
       if (manager != null) {
         manager.bindProcessToNetwork(null)
         if (callback != null) {
@@ -139,6 +143,19 @@ class AquasenseAdminCryptoModule : Module() {
 
     AsyncFunction("isWifiConnected") {
       activeWifiConnected
+    }
+
+    // Temporarily route cloud sync through Android's default internet network,
+    // then restore the direct ESP32 route without asking the user to reconnect.
+    AsyncFunction("bindToDefaultNetwork") {
+      val manager = activeWifiManager ?: return@AsyncFunction false
+      manager.bindProcessToNetwork(null)
+    }
+
+    AsyncFunction("bindToAquaSenseNetwork") {
+      val manager = activeWifiManager ?: return@AsyncFunction false
+      val network = activeWifiNetwork ?: return@AsyncFunction false
+      manager.bindProcessToNetwork(network)
     }
   }
 
