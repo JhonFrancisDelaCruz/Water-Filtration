@@ -911,8 +911,12 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         started_at: startedAt,
         completed_at: cycleStatus === 'completed' ? endedAt : null,
         cancelled_at: cycleStatus === 'cancelled' ? endedAt : null,
-        initial_turbidity: existing?.initial_turbidity ?? null,
-        final_turbidity: existing?.final_turbidity ?? null,
+        initial_turbidity: existing?.initial_turbidity
+          ?? (Number.isInteger(Number(cycle.initial_adc)) && Number(cycle.initial_adc) >= 0 && Number(cycle.initial_adc) <= 4095
+            ? Number(cycle.initial_adc) : null),
+        final_turbidity: existing?.final_turbidity
+          ?? (Number.isInteger(Number(cycle.final_adc)) && Number(cycle.final_adc) >= 0 && Number(cycle.final_adc) <= 4095
+            ? Number(cycle.final_adc) : null),
         status: cycleStatus,
         source_mode: 'wifi_ap_offline',
         synced: false,
