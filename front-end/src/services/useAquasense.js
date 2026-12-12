@@ -37,6 +37,7 @@ import {
   getUnsyncedOfflineCycles,
   getUnsyncedOfflineReadings,
   clearOfflineAlert,
+  clearOfflineReadings,
   markAllOfflineAlertsRead,
   markOfflineAlertRead,
   markOfflineCyclesSynced,
@@ -1221,6 +1222,19 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     return undefined;
   }, [activeDeviceId, connectWifiAp, disconnectWifiAp, isOwner, offlineModeEnabled, setOfflineModeEnabled, wifiApStatus]);
 
+  const clearLocalHistory = useCallback(async () => {
+    if (!activeDeviceId) return 0;
+    const deleted = await clearOfflineReadings(activeDeviceId);
+    if (mountedRef.current && activeDeviceIdRef.current === activeDeviceId) {
+      setOfflineReadings([]);
+      setWifiApReadings([]);
+      setRealtimeReadings([]);
+      setSnapshot((current) => ({ ...current, readings: [] }));
+      await reloadLocalCounts();
+    }
+    return deleted;
+  }, [activeDeviceId, reloadLocalCounts]);
+
   const markLocalAlertRead = useCallback(async (alertId) => {
     if (!activeDeviceId) return;
     const next = await markOfflineAlertRead(activeDeviceId, alertId);
@@ -1681,6 +1695,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     // Offline history & synchronization
     offlineReadings: scopedOfflineReadings,
     offlineAlerts: scopedOfflineAlerts,
+    clearLocalHistory,
     markLocalAlertRead,
     markAllLocalAlertsRead,
     clearLocalAlert,
