@@ -146,6 +146,9 @@ export function AquasenseProvider({ children }) {
         }
         const deviceId = String(physicalDevice?.device_id || physicalDevice?.id || '').toLowerCase();
         if (!deviceId) throw new Error('The ESP32 did not provide its device ID.');
+        if (activeDeviceId && activeDeviceId !== deviceId) {
+          throw new Error('The connected ESP32 is different from the device saved on this phone.');
+        }
         activeDeviceIdRef.current = deviceId;
         await reloadLocalData(deviceId);
         await pollWifiApOnce(deviceId);
@@ -298,10 +301,6 @@ export function AquasenseProvider({ children }) {
     clearLocalAlert,
     sensorStatus: wifiApSensorValid ? 'valid' : 'waiting',
     cloudConnectionStatus: 'offline',
-    syncStatus: 'idle',
-    syncError: '',
-    unsyncedCount: 0,
-    syncOfflineData: async () => false,
   }), [
     activeDeviceId, activeDevice, wifiApStatus, wifiApError, wifiApReadings,
     wifiApSensorValid, wifiApLastReceivedAt, wifiApCycleState, connectWifiAp,
