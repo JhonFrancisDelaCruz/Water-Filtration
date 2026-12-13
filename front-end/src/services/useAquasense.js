@@ -272,9 +272,6 @@ export function AquasenseProvider({ children }) {
   const value = useMemo(() => ({
     activeDeviceId,
     activeDevice,
-    deviceConnectionStatus: wifiApStatus === 'connected' ? 'wifi_ap_connected' : 'offline',
-    backendStatus: 'offline',
-    wifiOnline: false,
     wifiApStatus,
     wifiApError,
     wifiApReadings,
@@ -295,8 +292,6 @@ export function AquasenseProvider({ children }) {
     markLocalAlertRead,
     markAllLocalAlertsRead,
     clearLocalAlert,
-    sensorStatus: wifiApSensorValid ? 'valid' : 'waiting',
-    cloudConnectionStatus: 'offline',
   }), [
     activeDeviceId, activeDevice, wifiApStatus, wifiApError, wifiApReadings,
     wifiApSensorValid, wifiApLastReceivedAt, wifiApCycleState, connectWifiAp,
