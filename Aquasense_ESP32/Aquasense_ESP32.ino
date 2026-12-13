@@ -36,6 +36,7 @@ bool cycleActive = false;
 bool sensorValid = false;
 bool oledReady = false;
 float latestNtu = NAN;
+float latestClarityPercentage = NAN;
 float filteredSensorVoltage = NAN;
 float cleanWaterReferenceVolts = TURBIDITY_V_CLEAR_VOLTS;
 float clearNtuThreshold = TURBIDITY_GOOD_MAX_NTU;
@@ -108,6 +109,9 @@ void sampleSensor() {
   sensorValid = isfinite(latestNtu) && latestNtu >= 0.0f
     && latestNtu <= AQUASENSE_NTU_MAX_VALUE;
   waterStatus = sensorValid ? classifyNtu(latestNtu) : "Uncalibrated";
+  latestClarityPercentage = sensorValid
+    ? 100.0f * (1.0f - latestNtu / AQUASENSE_NTU_MAX_VALUE)
+    : NAN;
   updateRgb();
 }
 
@@ -297,6 +301,14 @@ void updateOled() {
     display.println("-- NTU");
   }
   display.setTextSize(1);
+  display.setCursor(83, 26);
+  display.print("Clarity");
+  display.setCursor(83, 39);
+  if (isfinite(latestClarityPercentage)) {
+    display.printf("%.0f%%", latestClarityPercentage);
+  } else {
+    display.print("--%");
+  }
   display.setCursor(0, 43);
   display.println(waterStatus);
   display.setCursor(0, 55);
