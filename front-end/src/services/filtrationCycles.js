@@ -1,216 +1,86 @@
-import { supabase } from './supabase';
-import { newOperationId, sendFiltrationCycleAction } from './provisioning';
 import { isAquaSenseWifiConnected, sendAquaSenseCycleAction } from './esp32Wifi';
-import {
-  cacheCloudCycles,
-  getOfflineCycles,
-  upsertOfflineCycle,
-} from './offlineStorage';
-import { recordAlertEvent } from './alertEvents';
-import { filterDeviceRecords, requireDeviceId } from './deviceScope';
+import { getOfflineCycles, upsertOfflineCycle } from './offlineStorage';
+import { requireDeviceId } from './deviceScope';
 
-function mergeCycles(cloudCycles, localCycles, deviceId) {
-  const scopedCloud = filterDeviceRecords(cloudCycles, deviceId);
-  const scopedLocal = filterDeviceRecords(localCycles, deviceId);
-  const byStartOp = new Map();
-  for (const cycle of scopedCloud) {
-    const key = cycle.start_operation_id || cycle.id;
-    byStartOp.set(key, { ...cycle, source_mode: 'cloud', synced: true });
-  }
-  for (const local of scopedLocal) {
-    const key = local.start_operation_id || local.id;
-    const existing = byStartOp.get(key);
-    if (!existing) {
-      byStartOp.set(key, local);
-    } else if (existing.status === 'in_progress' && local.status !== 'in_progress') {
-      byStartOp.set(key, { ...existing, ...local, id: existing.id, cycle_number: existing.cycle_number });
-    }
-  }
-  return [...byStartOp.values()].sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at));
+function createOperationId() {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
+    const random = Math.floor(Math.random() * 16);
+    return (character === 'x' ? random : (random & 0x3) | 0x8).toString(16);
+  });
 }
 
-export async function getFiltrationCycles({ deviceId, preferOffline = false } = {}) {
-  const scopedDeviceId = requireDeviceId(deviceId);
-  const localCycles = await getOfflineCycles(scopedDeviceId);
-  if (preferOffline || !supabase) return localCycles;
-  try {
-    const { data, error } = await supabase.from('filtration_cycles')
-      .select('id, device_id, cycle_number, start_operation_id, completion_operation_id, cancellation_operation_id, started_at, completed_at, cancelled_at, initial_turbidity, final_turbidity, measurement_unit, status, created_at')
-      .eq('device_id', scopedDeviceId)
-      .order('started_at', { ascending: false })
-      .limit(1000);
-    if (error) throw error;
-    const cloudCycles = (data || []).map((cycle) => {
-      const isNtuCycle = cycle.measurement_unit === 'ntu';
-      return {
-        ...cycle,
-        initial_turbidity: isNtuCycle ? cycle.initial_turbidity : null,
-        final_turbidity: isNtuCycle ? cycle.final_turbidity : null,
-        measurement_unit: isNtuCycle ? 'ntu' : 'legacy_unknown',
-      };
-    });
-    await cacheCloudCycles(scopedDeviceId, cloudCycles);
-    const refreshedLocalCycles = await getOfflineCycles(scopedDeviceId);
-    return mergeCycles(cloudCycles, refreshedLocalCycles, scopedDeviceId);
-  } catch (error) {
-    if (localCycles.length && Number(error?.status) !== 401 && Number(error?.status) !== 403) {
-      return localCycles;
-    }
-    throw error;
-  }
+function requireLocalConnection() {
+  return isAquaSenseWifiConnected().then((connected) => {
+    if (!connected) throw new Error('Connect your phone to the AquaSense-ESP32 Wi-Fi network first.');
+  });
 }
 
-export async function startFiltrationCycle({
-  deviceId,
-  isOwner = false,
-  offlineMode = false,
-  latestTurbidity = null,
-  keepConnected = false,
-} = {}) {
-  const scopedDeviceId = requireDeviceId(deviceId);
-  if (!isOwner) throw new Error('Verified Owner access is required to start a filtration cycle.');
-  let operationId;
-  if (offlineMode || await isAquaSenseWifiConnected()) {
-    operationId = newOperationId();
-    await sendAquaSenseCycleAction('start', operationId, { deviceId: scopedDeviceId });
-  } else {
-    ({ operationId } = await sendFiltrationCycleAction('start', '', {
-      deviceId: scopedDeviceId,
-      isOwner,
-      keepConnected,
-    }));
-  }
-  try {
-    await recordAlertEvent(scopedDeviceId, 'filtration_cycle_started', `filtration-start:${operationId}`);
-  } catch (alertError) {
-    console.warn('[Alerts] Could not save filtration-cycle alert:', alertError);
-  }
-  if (!offlineMode && supabase) {
-    try {
-      return await getFiltrationCycles({ deviceId: scopedDeviceId });
-    } catch (error) {
-      if (Number(error?.status) === 401 || Number(error?.status) === 403) throw error;
-    }
-  }
-  const existing = await getOfflineCycles(scopedDeviceId);
-  const nextNum = existing.reduce((max, item) => Math.max(max, Number(item.cycle_number) || 0), 0) + 1;
+export async function getFiltrationCycles({ deviceId } = {}) {
+  return getOfflineCycles(requireDeviceId(deviceId));
+}
+
+export async function startFiltrationCycle({ deviceId, latestTurbidity = null } = {}) {
+  const id = requireDeviceId(deviceId);
+  await requireLocalConnection();
+  const operationId = createOperationId();
+  await sendAquaSenseCycleAction('start', operationId, { deviceId: id });
+  const existing = await getOfflineCycles(id);
+  const cycleNumber = existing.reduce((max, cycle) => Math.max(max, Number(cycle.cycle_number) || 0), 0) + 1;
   await upsertOfflineCycle({
     id: `offline-cycle-${operationId}`,
-    device_id: scopedDeviceId,
-    cycle_number: nextNum,
+    device_id: id,
+    cycle_number: cycleNumber,
     start_operation_id: operationId,
     completion_operation_id: null,
     cancellation_operation_id: null,
     started_at: new Date().toISOString(),
     completed_at: null,
     cancelled_at: null,
-    initial_turbidity: latestTurbidity ?? null,
+    initial_turbidity: latestTurbidity == null ? null : Number(latestTurbidity),
     final_turbidity: null,
     measurement_unit: 'ntu',
     status: 'in_progress',
-    source_mode: 'wifi_ap_offline',
+    source_mode: 'wifi_ap_local',
     synced: false,
   });
-  return getFiltrationCycles({ deviceId: scopedDeviceId, preferOffline: offlineMode });
+  return getOfflineCycles(id);
 }
 
-export async function completeFiltrationCycle(cycleId, {
-  deviceId,
-  isOwner = false,
-  offlineMode = false,
-  latestTurbidity = null,
-  keepConnected = false,
-} = {}) {
-  const scopedDeviceId = requireDeviceId(deviceId);
-  if (!isOwner) throw new Error('Verified Owner access is required to complete a filtration cycle.');
-  const isLocal = String(cycleId || '').startsWith('offline-cycle-');
-  const commandCycleId = isLocal ? 'offline' : cycleId;
-  let operationId;
-  if (offlineMode || await isAquaSenseWifiConnected()) {
-    operationId = newOperationId();
-    await sendAquaSenseCycleAction('complete', operationId, { deviceId: scopedDeviceId });
-  } else {
-    ({ operationId } = await sendFiltrationCycleAction('complete', commandCycleId, {
-      deviceId: scopedDeviceId,
-      isOwner,
-      keepConnected,
-    }));
-  }
-  try {
-    await recordAlertEvent(
-      scopedDeviceId,
-      'filtration_cycle_completed',
-      `filtration-complete:${cycleId}:${operationId}`,
-    );
-  } catch (alertError) {
-    console.warn('[Alerts] Could not save filtration-cycle alert:', alertError);
-  }
-
-  const localCycles = await getOfflineCycles(scopedDeviceId);
-  const matched = localCycles.find((item) => item.id === cycleId);
-  if (matched && (offlineMode || isLocal)) {
-    await upsertOfflineCycle({
-      ...matched,
-      status: 'completed',
-      completed_at: new Date().toISOString(),
-      final_turbidity: latestTurbidity ?? matched.final_turbidity ?? null,
-      completion_operation_id: operationId,
-      synced: false,
-    });
-  }
-
-  if (!offlineMode && !isLocal && supabase) {
-    try {
-      return await getFiltrationCycles({ deviceId: scopedDeviceId });
-    } catch (error) {
-      if (Number(error?.status) === 401 || Number(error?.status) === 403) throw error;
-    }
-  }
-  return getFiltrationCycles({ deviceId: scopedDeviceId, preferOffline: offlineMode });
+export async function completeFiltrationCycle(cycleId, { deviceId, latestTurbidity = null } = {}) {
+  const id = requireDeviceId(deviceId);
+  await requireLocalConnection();
+  const operationId = createOperationId();
+  await sendAquaSenseCycleAction('complete', operationId, { deviceId: id });
+  const cycles = await getOfflineCycles(id);
+  const current = cycles.find((cycle) => cycle.id === cycleId) || cycles.find((cycle) => cycle.status === 'in_progress');
+  if (!current) throw new Error('No active local filtration cycle was found.');
+  await upsertOfflineCycle({
+    ...current,
+    status: 'completed',
+    completed_at: new Date().toISOString(),
+    final_turbidity: latestTurbidity == null ? current.final_turbidity ?? null : Number(latestTurbidity),
+    completion_operation_id: operationId,
+    synced: false,
+  });
+  return getOfflineCycles(id);
 }
 
-export async function cancelFiltrationCycle(cycleId, {
-  deviceId,
-  isOwner = false,
-  offlineMode = false,
-  keepConnected = false,
-} = {}) {
-  const scopedDeviceId = requireDeviceId(deviceId);
-  if (!isOwner) throw new Error('Verified Owner access is required to cancel a filtration cycle.');
-  const isLocal = String(cycleId || '').startsWith('offline-cycle-');
-  const commandCycleId = isLocal ? 'offline' : cycleId;
-  let operationId;
-  if (offlineMode || await isAquaSenseWifiConnected()) {
-    operationId = newOperationId();
-    await sendAquaSenseCycleAction('cancel', operationId, { deviceId: scopedDeviceId });
-  } else {
-    ({ operationId } = await sendFiltrationCycleAction('cancel', commandCycleId, {
-      deviceId: scopedDeviceId,
-      isOwner,
-      keepConnected,
-    }));
-  }
-
-  const localCycles = await getOfflineCycles(scopedDeviceId);
-  const matched = localCycles.find((item) => item.id === cycleId);
-  if (matched && (offlineMode || isLocal)) {
-    await upsertOfflineCycle({
-      ...matched,
-      status: 'cancelled',
-      cancelled_at: new Date().toISOString(),
-      cancellation_operation_id: operationId,
-      synced: false,
-    });
-  }
-
-  if (!offlineMode && !isLocal && supabase) {
-    try {
-      return await getFiltrationCycles({ deviceId: scopedDeviceId });
-    } catch (error) {
-      if (Number(error?.status) === 401 || Number(error?.status) === 403) throw error;
-    }
-  }
-  return getFiltrationCycles({ deviceId: scopedDeviceId, preferOffline: offlineMode });
+export async function cancelFiltrationCycle(cycleId, { deviceId } = {}) {
+  const id = requireDeviceId(deviceId);
+  await requireLocalConnection();
+  const operationId = createOperationId();
+  await sendAquaSenseCycleAction('cancel', operationId, { deviceId: id });
+  const cycles = await getOfflineCycles(id);
+  const current = cycles.find((cycle) => cycle.id === cycleId) || cycles.find((cycle) => cycle.status === 'in_progress');
+  if (!current) throw new Error('No active local filtration cycle was found.');
+  await upsertOfflineCycle({
+    ...current,
+    status: 'cancelled',
+    cancelled_at: new Date().toISOString(),
+    cancellation_operation_id: operationId,
+    synced: false,
+  });
+  return getOfflineCycles(id);
 }
 
 export function cycleChange(cycle) {
@@ -220,7 +90,6 @@ export function cycleChange(cycle) {
   const final = Number(cycle.final_turbidity);
   if (!Number.isFinite(initial) || !Number.isFinite(final)
       || initial < 0 || final < 0 || initial > 3000 || final > 3000) return null;
-  // Positive values mean turbidity decreased during the cycle.
   return initial - final;
 }
 
