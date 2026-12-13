@@ -292,6 +292,8 @@ void updateOled() {
   display.setTextSize(1);
   display.setCursor(0, 0);
   display.println("AquaSense");
+  display.setCursor(91, 0);
+  display.print("AP ON");
   display.setTextSize(2);
   display.setCursor(0, 17);
   if (sensorValid) {
@@ -312,8 +314,8 @@ void updateOled() {
   display.setCursor(0, 43);
   display.println(waterStatus);
   display.setCursor(0, 55);
-  display.print("AP: ");
-  display.print(AQUASENSE_AP_SSID);
+  display.print("Cycle: ");
+  display.print(cycleActive ? "ACTIVE" : cycleState == "completed" ? "DONE" : cycleState == "cancelled" ? "CANCEL" : "IDLE");
   display.display();
 }
 
