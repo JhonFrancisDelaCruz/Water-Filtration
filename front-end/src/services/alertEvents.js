@@ -82,5 +82,3 @@ export async function resolveSensorUncalibratedAlerts(deviceId) {
     }
   }
 }
-  return recordAlertEvent(scopedDeviceId, 'cloud_sync_failed', eventKey);
-}
