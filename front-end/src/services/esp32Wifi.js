@@ -13,7 +13,7 @@ function getNativeWifiModule() {
   if (Platform.OS !== 'android') {
     throw new Error('Direct AquaSense Wi-Fi is currently supported on Android only.');
   }
-  if (!nativeWifiModule) nativeWifiModule = requireNativeModule('AquasenseAdminCrypto');
+  if (!nativeWifiModule) nativeWifiModule = requireNativeModule('AquasenseWifiBridge');
   return nativeWifiModule;
 }
 
