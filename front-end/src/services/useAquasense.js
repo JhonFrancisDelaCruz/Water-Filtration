@@ -272,10 +272,6 @@ export function AquasenseProvider({ children }) {
   const value = useMemo(() => ({
     activeDeviceId,
     activeDevice,
-    isOwner: Boolean(activeDevice),
-    offlineModeEnabled: true,
-    offlineModeLoading: false,
-    connectionMode: 'wifi_ap_offline',
     deviceConnectionStatus: wifiApStatus === 'connected' ? 'wifi_ap_connected' : 'offline',
     backendStatus: 'offline',
     wifiOnline: false,
