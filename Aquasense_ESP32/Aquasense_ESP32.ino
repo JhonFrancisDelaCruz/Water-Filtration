@@ -122,27 +122,27 @@ void sendJson(int statusCode, const String& body) {
 }
 
 void saveCycleState() {
-  preferences.putBool("cycle_active", cycleActive);
-  preferences.putUInt("cycle_number", cycleNumber);
-  preferences.putString("cycle_status", cycleState);
-  preferences.putFloat("cycle_initial", cycleInitialNtu);
-  preferences.putFloat("cycle_final", cycleFinalNtu);
-  preferences.putUInt("cycle_started", cycleStartedEpoch);
-  preferences.putUInt("cycle_ended", cycleEndedEpoch);
-  preferences.putString("cycle_start_op", lastStartOperationId);
-  preferences.putString("cycle_end_op", lastEndOperationId);
+  preferences.putBool("cyc_act", cycleActive);
+  preferences.putUInt("cyc_num", cycleNumber);
+  preferences.putString("cyc_st_str", cycleState);
+  preferences.putFloat("cyc_init_ntu", cycleInitialNtu);
+  preferences.putFloat("cyc_fin_ntu", cycleFinalNtu);
+  preferences.putUInt("cyc_st", cycleStartedEpoch);
+  preferences.putUInt("cyc_end", cycleEndedEpoch);
+  preferences.putString("cyc_sop", lastStartOperationId);
+  preferences.putString("cyc_eop", lastEndOperationId);
 }
 
 void loadCycleState() {
-  cycleActive = preferences.getBool("cycle_active", false);
-  cycleNumber = preferences.getUInt("cycle_number", 0);
-  cycleState = preferences.getString("cycle_status", "idle");
-  cycleInitialNtu = preferences.getFloat("cycle_initial", NAN);
-  cycleFinalNtu = preferences.getFloat("cycle_final", NAN);
-  cycleStartedEpoch = preferences.getUInt("cycle_started", 0);
-  cycleEndedEpoch = preferences.getUInt("cycle_ended", 0);
-  lastStartOperationId = preferences.getString("cycle_start_op", "");
-  lastEndOperationId = preferences.getString("cycle_end_op", "");
+  cycleActive = preferences.getBool("cyc_act", false);
+  cycleNumber = preferences.getUInt("cyc_num", 0);
+  cycleState = preferences.getString("cyc_st_str", "idle");
+  cycleInitialNtu = preferences.getFloat("cyc_init_ntu", NAN);
+  cycleFinalNtu = preferences.getFloat("cyc_fin_ntu", NAN);
+  cycleStartedEpoch = preferences.getUInt("cyc_st", 0);
+  cycleEndedEpoch = preferences.getUInt("cyc_end", 0);
+  lastStartOperationId = preferences.getString("cyc_sop", "");
+  lastEndOperationId = preferences.getString("cyc_eop", "");
 }
 
 bool validOperationId(const String& value) {
