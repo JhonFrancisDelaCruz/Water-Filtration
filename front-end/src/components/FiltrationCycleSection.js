@@ -238,7 +238,6 @@ export default function FiltrationCycleSection() {
     }
     await startFiltrationCycle({
       deviceId: activeDeviceId,
-      offlineMode: true,
       latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
     });
   };
@@ -255,7 +254,6 @@ export default function FiltrationCycleSection() {
           onPress: () => {
             void runAction(() => completeFiltrationCycle(activeCycle.id, {
               deviceId: activeDeviceId,
-              offlineMode: true,
               latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
             }));
           },
