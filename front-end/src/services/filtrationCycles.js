@@ -43,7 +43,6 @@ export async function startFiltrationCycle({ deviceId, latestTurbidity = null } 
     measurement_unit: 'ntu',
     status: 'in_progress',
     source_mode: 'wifi_ap_local',
-    synced: false,
   });
   return getOfflineCycles(id);
 }
