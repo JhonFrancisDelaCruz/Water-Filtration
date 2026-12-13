@@ -1,4 +1,4 @@
-// AquaSense - ESP32-S3 analog turbidity monitor -> EMQX Cloud -> Supabase
+// AquaSense - ESP32-S3 standalone Wi-Fi Access Point and local HTTP monitor
 
 #include <WiFi.h>
 #include <WebServer.h>
@@ -400,8 +400,6 @@ void setup() {
   setRgbColor(0, 0, 255); // Blue on startup
 
   prefs.begin("aquasense", false);
-  savedSsid = prefs.getString("ssid", "");
-  savedPassword = prefs.getString("password", "");
   cleanWaterReferenceVolts = prefs.getFloat("clear_water_v", TURBIDITY_V_CLEAR_VOLTS);
   if (!isValidCleanWaterVoltage(cleanWaterReferenceVolts)) cleanWaterReferenceVolts = TURBIDITY_V_CLEAR_VOLTS;
   rgbMuddyNtuThreshold = prefs.getFloat("rgb_muddy_ntu", TURBIDITY_WARNING_MAX_NTU);
@@ -421,13 +419,6 @@ void setup() {
   }
   deviceMqttTopic = String("aquasense/devices/") + provisionedDeviceId + "/turbidity";
   loadLocalCycleState();
-  if (adminAuthPrefs.begin("admin_auth", false)) {
-    adminAuthStorageReady = true;
-    loadAdminAuthorizationState();
-  } else {
-    Serial.println("[BLE AUTH] Could not open Admin authorization storage");
-  }
-
   // Mount without formatting so a mount problem cannot erase queued readings.
   storageOk = LittleFS.begin(false);
   if (!storageOk) Serial.println("[QUEUE] LittleFS mount failed");
@@ -439,10 +430,6 @@ void setup() {
       recoverQueueFiles();
     }
   }
-
-  bleInputMutex = xSemaphoreCreateMutex();
-  if (!bleInputMutex) Serial.println("[BLE] Input mutex creation failed");
-  startBleProvisioning();
 
   analogReadResolution(12);
   analogSetPinAttenuation(SENSOR_PIN, ADC_11db);
@@ -467,16 +454,9 @@ void setup() {
 }
 
 void loop() {
-  handleProvisioningSerial();
   readTurbiditySensor();
   handleOfflineHttpRequests();
-  serviceBleAdvertising();
-  serviceBleTimeSync();
-  serviceBleProvisioning();
-  serviceDeviceClaimVerification();
   serviceCycleCommand();
-  // Local-only mode: do not connect to MQTT or publish cloud readings.
-  serviceBleTurbidity();
   updateOLED();
   updateRgbStatus();
   delay(1);
@@ -491,7 +471,7 @@ void sendOfflineJson(int statusCode, const String& body) {
 }
 
 void startOfflineAccessPoint() {
-  WiFi.mode(WIFI_AP_STA);
+  WiFi.mode(WIFI_AP);
   const bool started = WiFi.softAP(AQUASENSE_AP_SSID, AQUASENSE_AP_PASSWORD);
   if (!started) {
     Serial.println("[AP] Failed to start AquaSense offline hotspot");
@@ -532,8 +512,7 @@ void startOfflineAccessPoint() {
     const bool sensorReady = latestValid && std::isfinite(latestNtu);
     String body = "{\"connected\":true,\"sensor_connected\":";
     body += sensorReady ? "true" : "false";
-    body += ",\"wifi_ap\":true,\"internet\":";
-    body += WiFi.status() == WL_CONNECTED ? "true" : "false";
+    body += ",\"wifi_ap\":true,\"internet\":false";
     body += "}";
     sendOfflineJson(200, body);
   });
@@ -646,39 +625,13 @@ void handleOfflineHttpRequests() {
 }
 
 void connectWiFi() {
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(savedSsid.c_str(), savedPassword.c_str());
-  lastWifiAttemptMs = millis();
-  Serial.println("[WIFI] Connecting to saved network");
+  // Standalone AP mode: the ESP32 never joins a router or internet network.
+  Serial.println("[WIFI] Station mode is disabled; AquaSense AP remains local-only.");
 }
 
 void checkWiFiConnection() {
-  const unsigned long now = millis();
-  const bool connected = (WiFi.status() == WL_CONNECTED);
-
-  if (connected && !wasConnected) {
-    wasConnected = true;
-    Serial.printf("[WIFI] Connected, IP %s\n", WiFi.localIP().toString().c_str());
-    if (!timeSyncStarted) {
-      configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-      timeSyncStarted = true;
-      Serial.println("[TIME] NTP sync started");
-    }
-  } else if (!connected && wasConnected) {
-    wasConnected = false;
-    Serial.println("[WIFI] Disconnected");
-  }
-
-  const unsigned long retryInterval = bleClientConnected ? WIFI_RETRY_BLE_MS : WIFI_RETRY_MS;
-  if (!connected && !provisioningActive && savedSsid.length() &&
-      now - lastWifiAttemptMs >= retryInterval) {
-    Serial.println("[WIFI] Retrying connection");
-    WiFi.disconnect(false, false);
-    connectWiFi();
-  }
+  // No station connection, internet checks, or NTP synchronization in local-only mode.
 }
-
 bool isTimeSynced() {
   return time(nullptr) > 1700000000;
 }
