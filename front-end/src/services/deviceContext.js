@@ -4,8 +4,7 @@ import { connectToAquaSenseWifi } from './esp32Wifi';
 import { normalizeDeviceId } from './deviceScope';
 
 const DeviceContext = createContext(null);
-const DEVICE_KEY = 'aquasense.localDevice.v2';
-const ACTIVE_KEY = 'aquasense.activeDeviceId.v2';
+const DEVICE_KEY = 'aquasense.localDevice.v1';
 
 export function DeviceProvider({ children }) {
   const [activeDevice, setActiveDevice] = useState(null);
@@ -43,7 +42,6 @@ export function DeviceProvider({ children }) {
       connection_type: 'direct_wifi',
     };
     await AsyncStorage.setItem(DEVICE_KEY, JSON.stringify(device));
-    await AsyncStorage.setItem(ACTIVE_KEY, id);
     setActiveDevice(device);
     return device;
   }, []);
