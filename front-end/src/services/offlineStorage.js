@@ -153,8 +153,11 @@ export async function getOfflineCycles(deviceId) {
   return serialize(async () => {
     const rows = await readDeviceRows(CYCLES_KEY, id);
     const clean = rows.map((cycle) => {
-      if (cycle.measurement_unit === 'ntu') return cycle;
-      return { ...cycle, initial_turbidity: null, final_turbidity: null, measurement_unit: 'ntu' };
+      const item = cycle.measurement_unit === 'ntu'
+        ? { ...cycle }
+        : { ...cycle, initial_turbidity: null, final_turbidity: null, measurement_unit: 'ntu' };
+      delete item.synced;
+      return item;
     }).sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at));
     if (JSON.stringify(clean) !== JSON.stringify(rows)) await writeDeviceRows(CYCLES_KEY, id, clean);
     return clean;
@@ -172,9 +175,11 @@ export async function upsertOfflineCycle(cycle) {
   return serialize(async () => {
     const current = await readDeviceRows(CYCLES_KEY, deviceId);
     const index = current.findIndex((row) => row.id === cycle.id || row.start_operation_id === cycle.start_operation_id);
+    const localCycle = { ...cycle };
+    delete localCycle.synced;
     const next = index >= 0
-      ? current.map((row, i) => i === index ? { ...row, ...cycle } : row)
-      : [cycle, ...current];
+      ? current.map((row, i) => i === index ? { ...row, ...localCycle } : row)
+      : [localCycle, ...current];
     next.sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at));
     await writeDeviceRows(CYCLES_KEY, deviceId, next.slice(0, MAX_LOCAL_CYCLES));
     return next.slice(0, MAX_LOCAL_CYCLES);
@@ -201,7 +206,11 @@ export async function saveOfflineAlert(alert) {
     throw new Error('A local alert must have an ID.');
   }
   return serialize(async () => {
-    const current = await readDeviceRows(ALERTS_KEY, deviceId);
+    const current = (await readDeviceRows(ALERTS_KEY, deviceId)).map((row) => {
+      const localAlert = { ...row };
+      delete localAlert.is_synced;
+      return localAlert;
+    });
     const index = current.findIndex((row) => row.id === alert.id
       || (alert.event_key && row.event_key === alert.event_key));
     const next = index >= 0
