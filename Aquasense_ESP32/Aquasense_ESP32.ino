@@ -193,12 +193,12 @@ void registerHttpRoutes() {
   });
 
   server.on("/api/v1/sensor/settings", HTTP_POST, []() {
-    if (!server.hasArg("muddy_ntu") || !server.hasArg("clear_ntu")) {
+    if (!server.hasArg("rgb_muddy_ntu") || !server.hasArg("rgb_clear_ntu")) {
       sendJson(400, "{\"error\":\"missing_thresholds\"}");
       return;
     }
-    const float muddy = server.arg("muddy_ntu").toFloat();
-    const float clear = server.arg("clear_ntu").toFloat();
+    const float muddy = server.arg("rgb_muddy_ntu").toFloat();
+    const float clear = server.arg("rgb_clear_ntu").toFloat();
     if (!isfinite(muddy) || !isfinite(clear) || clear < 0.0f
         || muddy > AQUASENSE_NTU_MAX_VALUE || muddy <= clear) {
       sendJson(400, "{\"error\":\"invalid_thresholds\"}");
@@ -206,8 +206,8 @@ void registerHttpRoutes() {
     }
     muddyNtuThreshold = muddy;
     clearNtuThreshold = clear;
-    preferences.putFloat("muddy_ntu", muddyNtuThreshold);
-    preferences.putFloat("clear_ntu", clearNtuThreshold);
+    preferences.putFloat("rgb_muddy_ntu", muddyNtuThreshold);
+    preferences.putFloat("rgb_clear_ntu", clearNtuThreshold);
     sendJson(200, "{\"success\":true}");
   });
 
@@ -337,8 +337,8 @@ void setup() {
   if (!isValidCleanWaterVoltage(cleanWaterReferenceVolts)) {
     cleanWaterReferenceVolts = TURBIDITY_V_CLEAR_VOLTS;
   }
-  clearNtuThreshold = preferences.getFloat("clear_ntu", TURBIDITY_GOOD_MAX_NTU);
-  muddyNtuThreshold = preferences.getFloat("muddy_ntu", TURBIDITY_WARNING_MAX_NTU);
+  clearNtuThreshold = preferences.getFloat("rgb_clear_ntu", TURBIDITY_GOOD_MAX_NTU);
+  muddyNtuThreshold = preferences.getFloat("rgb_muddy_ntu", TURBIDITY_WARNING_MAX_NTU);
   if (!isfinite(clearNtuThreshold) || !isfinite(muddyNtuThreshold)
       || clearNtuThreshold < 0.0f || muddyNtuThreshold <= clearNtuThreshold
       || muddyNtuThreshold > AQUASENSE_NTU_MAX_VALUE) {
