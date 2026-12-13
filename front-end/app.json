@@ -67,6 +67,9 @@
         "enforceContrast": false,
         "style": "auto",
         "hidden": false
+      },
+      "eas": {
+        "projectId": "a3ab8959-7acb-4188-866e-2617a6679556"
       }
     },
     "updates": {
