@@ -10,3 +10,4 @@
 **/node_modules/
 **/.expo/
 front-end/.secrets/
+Aquasense_ESP32/secrets.h
