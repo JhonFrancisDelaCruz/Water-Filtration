@@ -19,7 +19,6 @@ import {
   getValidCompletedCycles,
   getValidInProgressCycles,
 } from '../services/filtrationCycleRecords';
-import { classifyDataError } from '../services/networkErrors';
 
 const MAX_VISIBLE_STEPS = 5;
 
@@ -79,13 +78,8 @@ export default function FiltrationCycleSection() {
       }
     } catch (error) {
       if (requestId === requestIdRef.current && activeDeviceIdRef.current === activeDeviceId) {
-        const dataError = classifyDataError(error);
-        console.error('[Data] Filtration-cycle request failed', {
-          kind: dataError.kind,
-          code: error?.code || '',
-          status: Number(error?.status || error?.context?.status || 0),
-        });
-        setLoadError(dataError.message);
+        console.error('[Data] Local filtration-cycle request failed:', error?.message || error);
+        setLoadError(error?.message || 'Could not load local filtration cycles.');
       }
     } finally {
       if (requestId === requestIdRef.current && activeDeviceIdRef.current === activeDeviceId) {
