@@ -9,6 +9,8 @@
 #include <Adafruit_SSD1306.h>
 #include <Preferences.h>
 #include <math.h>
+#include <ctype.h>
+#include <stdio.h>
 #include <algorithm>
 #include <stdint.h>
 
@@ -35,7 +37,7 @@ bool sensorValid = false;
 bool oledReady = false;
 float latestNtu = NAN;
 float filteredSensorVoltage = NAN;
-float cleanWaterReferenceVolts = TURBIDITY_NTU_REFERENCE_CLEAR_VOLTS;
+float cleanWaterReferenceVolts = TURBIDITY_V_CLEAR_VOLTS;
 float clearNtuThreshold = TURBIDITY_GOOD_MAX_NTU;
 float muddyNtuThreshold = TURBIDITY_WARNING_MAX_NTU;
 float cycleInitialNtu = NAN;
