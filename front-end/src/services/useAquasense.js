@@ -1,12 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import {
-  checkInternetReachable,
   getDeviceActivity,
   getDeviceSnapshot,
   isBackendConfigured,
   supabase,
-  syncOfflineBatch,
 } from './supabase';
 import {
   BLE_CYCLE,
@@ -52,7 +50,6 @@ import {
 } from './offlineStorage';
 import {
   recordAlertEvent,
-  recordCloudSyncFailure,
   recordSensorUncalibratedAlert,
   resolveSensorUncalibratedAlerts,
 } from './alertEvents';
@@ -67,7 +64,7 @@ import { parseBleTurbidityPayload } from './bleTurbidityPayload';
 import { getBleReconnectDelay, getBleReconnectStatus } from './bleConnectionPolicy';
 import { classifyDataError } from './networkErrors';
 import { getSensorAlertTransition } from './sensorAlertLifecycle';
-import { connectToAquaSenseWifi, disconnectAquaSenseWifi, getAquaSenseWifiJson, isAquaSenseWifiConnected, withAquaSenseCloudNetwork } from './esp32Wifi';
+import { connectToAquaSenseWifi, disconnectAquaSenseWifi, getAquaSenseWifiJson, isAquaSenseWifiConnected } from './esp32Wifi';
 
 const AquasenseContext = createContext(null);
 const MAX_READINGS_IN_MEMORY = 200;
@@ -328,181 +325,14 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     ));
   }, [isCurrentDevice]);
 
-  const syncOfflineData = useCallback(async ({ silent = false } = {}) => {
-    const deviceId = activeDeviceId;
-    if (!isOwner || !deviceId) return false;
-    if (!isBackendConfigured || syncInFlight.current || historyClearInProgress.current) return false;
-    syncInFlight.current = true;
-    syncDeviceIdRef.current = deviceId;
+  const syncOfflineData = useCallback(async () => {
+    // All sensor records remain on the phone; this app has no cloud sync.
     if (mountedRef.current) {
-      setSyncStatus('syncing');
-      if (!silent) setSyncError('');
+      setSyncStatus('idle');
+      setSyncError('');
     }
-
-    let readingUploadFailed = false;
-    let unsyncedReadings = [];
-    const failureMessages = [];
-    try {
-      const [readings, cycles] = await Promise.all([
-        getUnsyncedOfflineReadings(deviceId),
-        getUnsyncedOfflineCycles(deviceId),
-      ]);
-      unsyncedReadings = readings;
-      if (!isCurrentDevice(deviceId)) return false;
-      if (!readings.length && !cycles.length && !(await getUnsyncedOfflineAlerts(deviceId)).length) {
-        if (mountedRef.current) {
-          setUnsyncedCount(0);
-          setSyncStatus('idle');
-          setSyncError('');
-        }
-        return true;
-      }
-
-      const reachable = await withAquaSenseCloudNetwork(() => checkInternetReachable());
-      if (!reachable) {
-        failureMessages.push('Internet connection is not reachable yet.');
-        if (isCurrentDevice(deviceId)) {
-          setSyncStatus('error');
-          if (!silent) setSyncError(failureMessages[0]);
-        }
-        return false;
-      }
-
-      const confirmedReadingIds = new Set();
-      for (let i = 0; i < unsyncedReadings.length; i += 50) {
-        const batch = unsyncedReadings.slice(i, i + 50);
-        if (!isCurrentDevice(deviceId)) return false;
-        let results;
-        try {
-          ({ readings: results } = await withAquaSenseCloudNetwork(() => syncOfflineBatch({ deviceId, readings: batch })));
-        } catch (error) {
-          readingUploadFailed = true;
-          failureMessages.push(error?.message || 'Reading synchronization failed.');
-          break;
-        }
-
-        const syncedIds = [];
-        batch.forEach((reading, index) => {
-          const result = results[index];
-          const id = String(reading.device_reading_id);
-          if (result?.synced === true && result.id === id) {
-            syncedIds.push(id);
-            confirmedReadingIds.add(id);
-          } else {
-            readingUploadFailed = true;
-            failureMessages.push(result?.reason || 'A queued reading was not confirmed by the server.');
-          }
-        });
-        if (syncedIds.length) {
-          await markOfflineReadingsSynced(deviceId, syncedIds);
-        }
-      }
-
-      if (unsyncedReadings.length
-          && unsyncedReadings.every((reading) => confirmedReadingIds.has(String(reading.device_reading_id)))) {
-        const firstId = unsyncedReadings[0].device_reading_id;
-        const lastId = unsyncedReadings[unsyncedReadings.length - 1].device_reading_id;
-        try {
-          await withAquaSenseCloudNetwork(() => recordAlertEvent(
-            deviceId,
-            'cloud_sync_successful',
-            `cloud-sync-success:${firstId}:${lastId}`,
-          ));
-        } catch (error) {
-          failureMessages.push(`Could not save the cloud-sync success alert: ${error?.message || 'storage error'}`);
-        }
-      }
-
-      for (let i = 0; i < cycles.length; i += 50) {
-        const batch = cycles.slice(i, i + 50);
-        if (!isCurrentDevice(deviceId)) return false;
-        try {
-          const { cycles: results } = await withAquaSenseCloudNetwork(() => syncOfflineBatch({ deviceId, cycles: batch }));
-          const acknowledged = [];
-          batch.forEach((cycle, index) => {
-            const result = results[index];
-            if (result?.synced === true && result.id === String(cycle.start_operation_id)) {
-              acknowledged.push(cycle);
-            } else {
-              failureMessages.push(result?.reason || 'A queued filtration cycle was not confirmed by the server.');
-            }
-          });
-          if (acknowledged.length) await markOfflineCyclesSynced(deviceId, acknowledged);
-        } catch (error) {
-          failureMessages.push(error?.message || 'Filtration-cycle synchronization failed.');
-          break;
-        }
-      }
-
-      const unsyncedAlerts = await getUnsyncedOfflineAlerts(deviceId);
-      for (let i = 0; i < unsyncedAlerts.length; i += 50) {
-        const batch = unsyncedAlerts.slice(i, i + 50);
-        if (!isCurrentDevice(deviceId)) return false;
-        try {
-          const { alerts: results } = await withAquaSenseCloudNetwork(() => syncOfflineBatch({ deviceId, alerts: batch }));
-          const acknowledgedIds = [];
-          batch.forEach((alert, index) => {
-            const result = results[index];
-            if (result?.synced === true && result.id === String(alert.event_key)) {
-              acknowledgedIds.push(alert.id);
-            } else {
-              failureMessages.push(result?.reason || 'A queued alert was not confirmed by the server.');
-            }
-          });
-          if (acknowledgedIds.length) await markOfflineAlertsSynced(deviceId, acknowledgedIds);
-        } catch (error) {
-          failureMessages.push(error?.message || 'Alert synchronization failed.');
-          break;
-        }
-      }
-
-      if (readingUploadFailed && unsyncedReadings.length) {
-        try {
-          await withAquaSenseCloudNetwork(() => recordCloudSyncFailure(deviceId));
-        } catch (error) {
-          failureMessages.push(`Could not save the cloud-sync failure alert: ${error?.message || 'storage error'}`);
-        }
-      }
-
-      const counts = await reloadLocalCounts();
-      if (!isCurrentDevice(deviceId)) return false;
-      if (counts.error) return false;
-      if (counts.unsyncedTotal > 0) {
-        if (isCurrentDevice(deviceId)) {
-          setSyncStatus('error');
-          setSyncError(failureMessages[0] || `${counts.unsyncedTotal} record(s) remain pending confirmation.`);
-        }
-        return false;
-      }
-
-      await withAquaSenseCloudNetwork(() => refresh());
-      if (!isCurrentDevice(deviceId)) return false;
-      if (isCurrentDevice(deviceId)) {
-        setSyncStatus('synced');
-        setSyncError('');
-        setLastCloudSyncAt(new Date());
-      }
-      return true;
-    } catch (error) {
-      failureMessages.push(error?.message || 'Synchronization failed.');
-      if (readingUploadFailed && unsyncedReadings.length) {
-        try {
-          await withAquaSenseCloudNetwork(() => recordCloudSyncFailure(deviceId));
-        } catch (alertError) {
-          failureMessages.push(`Could not save the cloud-sync failure alert: ${alertError?.message || 'storage error'}`);
-        }
-      }
-      if (isCurrentDevice(deviceId)) {
-        setSyncStatus('error');
-        setSyncError(failureMessages[0]);
-      }
-      if (isCurrentDevice(deviceId)) await reloadLocalCounts();
-      return false;
-    } finally {
-      syncInFlight.current = false;
-      syncIdleWaiters.current.splice(0).forEach((resolve) => resolve());
-    }
-  }, [activeDeviceId, isOwner, isCurrentDevice, refresh, reloadLocalCounts]);
+    return false;
+  }, []);
 
   const withOfflineSyncPaused = useCallback(async (deviceId, task) => {
     if (!isOwner || !isCurrentDevice(deviceId)) {
