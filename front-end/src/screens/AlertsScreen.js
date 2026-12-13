@@ -13,8 +13,6 @@ function alertTitle(alert) {
     sensor_uncalibrated: 'Sensor not calibrated',
     filtration_cycle_started: 'Cycle started',
     filtration_cycle_completed: 'Cycle completed',
-    cloud_sync_failed: 'Sync failed',
-    cloud_sync_successful: 'Sync complete',
   };
   return titles[alert.event_type] || 'Sensor alert';
 }
