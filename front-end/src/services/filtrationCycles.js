@@ -1,5 +1,6 @@
 import { isAquaSenseWifiConnected, sendAquaSenseCycleAction } from './esp32Wifi';
 import { getOfflineCycles, upsertOfflineCycle } from './offlineStorage';
+import { recordAlertEvent } from './alertEvents';
 import { requireDeviceId } from './deviceScope';
 
 function createOperationId() {
@@ -26,6 +27,7 @@ export async function startFiltrationCycle({ deviceId, latestTurbidity = null } 
   await sendAquaSenseCycleAction('start', operationId, { deviceId: id });
   const existing = await getOfflineCycles(id);
   const cycleNumber = existing.reduce((max, cycle) => Math.max(max, Number(cycle.cycle_number) || 0), 0) + 1;
+  await recordAlertEvent(id, 'filtration_cycle_started', `filtration-start:${operationId}`).catch(() => {});
   await upsertOfflineCycle({
     id: `offline-cycle-${operationId}`,
     device_id: id,
@@ -54,6 +56,7 @@ export async function completeFiltrationCycle(cycleId, { deviceId, latestTurbidi
   const cycles = await getOfflineCycles(id);
   const current = cycles.find((cycle) => cycle.id === cycleId) || cycles.find((cycle) => cycle.status === 'in_progress');
   if (!current) throw new Error('No active local filtration cycle was found.');
+  await recordAlertEvent(id, 'filtration_cycle_completed', `filtration-complete:${cycleId}:${operationId}`).catch(() => {});
   await upsertOfflineCycle({
     ...current,
     status: 'completed',
