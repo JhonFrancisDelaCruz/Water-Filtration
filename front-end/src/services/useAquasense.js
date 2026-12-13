@@ -121,8 +121,13 @@ export function AquasenseProvider({ children }) {
         source_mode: 'wifi_ap_local',
       };
       setWifiApReadings((current) => mergeReadings([row], current));
-      await saveOfflineReading(row);
-      await reloadLocalData(deviceId);
+      try {
+        await saveOfflineReading(row);
+        await reloadLocalData(deviceId);
+        setError('');
+      } catch (storageError) {
+        setError(storageError?.message || 'Could not save the local sensor history.');
+      }
     }
   }, [reloadLocalData]);
 
