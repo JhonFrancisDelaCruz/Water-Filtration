@@ -156,6 +156,7 @@ export function AquasenseProvider({ children }) {
         await pollWifiApOnce(deviceId);
         setWifiApStatus('connected');
         setWifiApError('');
+        setError('');
         pollTimerRef.current = setInterval(() => {
           void pollWifiApOnce(deviceId).catch((pollError) => {
             if (activeDeviceIdRef.current !== deviceId) return;
