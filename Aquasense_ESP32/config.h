@@ -1,6 +1,6 @@
 #pragma once
 
-// ESP32-S3 offline Wi-Fi Access Point. Change the password before deployment.
+// Standalone ESP32-S3 local Wi-Fi Access Point.
 #define AQUASENSE_AP_SSID "AquaSense-ESP32"
 #ifndef AQUASENSE_AP_PASSWORD
   #define AQUASENSE_AP_PASSWORD "AquaSense#Offline26"
@@ -17,23 +17,16 @@
 #define RGB_BLUE_PIN 7
 #define AQUASENSE_RGB_COMMON_ANODE 0
 
-// This board has one analog turbidity output connected to GPIO4.
-// The legacy BLE mode characteristic is retained and reports analog mode.
-
-// 10 kOhm and 5.1 kOhm in series from sensor AO to GPIO4; 20 kOhm from GPIO4 to GND.
-// The sensor-output to ADC-input multiplier is (10k + 5.1k + 20k) / 20k = 1.755.
+// SEN0189 analog output divider: approximately 15.1 kOhm series and 20 kOhm to GND.
 #define TURBIDITY_DIVIDER_MULTIPLIER 1.755f
-// Mean of your clean-water readings: 3.90V, 3.91V, 3.92V.
-// This is the firmware's clean-water reference for the NTU voltage correction.
 #define TURBIDITY_V_CLEAR_VOLTS 3.91f
 
-// NTU-first water-quality classification. Provisional project indicators only;
-// validate these thresholds against known turbidity reference solutions.
+// Provisional project NTU classifications; validate with known reference solutions.
 #define TURBIDITY_GOOD_MAX_NTU 100.0f
 #define TURBIDITY_WARNING_MAX_NTU 500.0f
-// Sensor voltage is acquired internally only to calculate NTU.
 
-// Legacy SEN0189 polynomial defaults. Override curve and limits only with known-NTU standards.
+// SEN0189 voltage-to-NTU conversion curve. These are estimates until calibrated
+// against known NTU reference standards.
 #ifndef TURBIDITY_NTU_REFERENCE_CLEAR_VOLTS
   #define TURBIDITY_NTU_REFERENCE_CLEAR_VOLTS 4.20f
 #endif
@@ -59,46 +52,18 @@
 #define TURBIDITY_MEDIAN_WINDOW_SIZE 3U
 #define TURBIDITY_MAX_SPREAD_MV 180
 #define TURBIDITY_MAX_STEP_VOLTS 0.18f
-// Median + trimmed averaging reject spikes; a faster EMA shortens step response.
 #define TURBIDITY_EMA_ALPHA 0.65f
-// Each 50-sample window is about 250 ms; two stable windows reduce settle delay.
 #define TURBIDITY_STABILITY_WINDOWS 2U
 #define TURBIDITY_RAIL_LOW_MV 50
 #define TURBIDITY_RAIL_HIGH_MV 3200
 
-// The firmware always reports calculated NTU. This flag only identifies whether
-// the conversion curve has been validated against known NTU standards.
+// Numeric NTU estimates are reported, but the conversion curve is not certified.
 #ifndef TURBIDITY_NTU_CALIBRATED
   #define TURBIDITY_NTU_CALIBRATED 0
 #endif
 #if TURBIDITY_NTU_CALIBRATED != 0 && TURBIDITY_NTU_CALIBRATED != 1
   #error "TURBIDITY_NTU_CALIBRATED must be 0 or 1."
 #endif
-
-
-
-// BLE GATT protocol
-#define AQUASENSE_BLE_NAME "Aquasense-ESP32"
-#define AQUASENSE_BLE_SERVICE "7a8e0001-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_SSID_CHAR "7a8e0002-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_PASSWORD_CHAR "7a8e0003-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_COMMAND_CHAR "7a8e0004-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_STATUS_CHAR "7a8e0005-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_TURBIDITY_CHAR "7a8e0006-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_CYCLE_CHAR "7a8e0007-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_MODE_CHAR "7a8e0008-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_ADMIN_CHALLENGE_CHAR "7a8e0009-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_ADMIN_AUTH_CHAR "7a8e000a-4d3b-4c2a-9f61-425541515345"
-#define AQUASENSE_BLE_DEVICE_ID_CHAR "7a8e000b-4d3b-4c2a-9f61-425541515345"
-
-#define BLE_TURBIDITY_NOTIFY_INTERVAL_MS 2000UL
-
-// EMQX
-#define AQUASENSE_MQTT_HOST "xcc10f2a.ala.asia-southeast1.emqxsl.com"
-#define AQUASENSE_MQTT_PORT 8883
-#define AQUASENSE_MQTT_PUBLISH_INTERVAL_MS 5000UL
-#define AQUASENSE_MQTT_RECONNECT_INTERVAL_MS 10000UL
-#define AQUASENSE_MQTT_QUEUE_CAPACITY 2000U
 
 #if TURBIDITY_SAMPLE_COUNT < 3 || TURBIDITY_SAMPLE_COUNT > 255 || \
     TURBIDITY_TRIM_COUNT * 2 >= TURBIDITY_SAMPLE_COUNT

@@ -13,7 +13,7 @@ function getNativeWifiModule() {
   if (Platform.OS !== 'android') {
     throw new Error('Direct AquaSense Wi-Fi is currently supported on Android only.');
   }
-  if (!nativeWifiModule) nativeWifiModule = requireNativeModule('AquasenseAdminCrypto');
+  if (!nativeWifiModule) nativeWifiModule = requireNativeModule('AquasenseWifiBridge');
   return nativeWifiModule;
 }
 
@@ -155,22 +155,3 @@ export async function sendAquaSenseCycleAction(action, operationId, { deviceId }
   }
 }
 
-export async function withAquaSenseCloudNetwork(task) {
-  if (typeof task !== 'function') throw new Error('A cloud task is required.');
-  if (!(await isAquaSenseWifiConnected())) return task();
-
-  const native = getNativeWifiModule();
-  const released = await native.bindToDefaultNetwork();
-  if (!released) throw new Error('Android could not temporarily route cloud synchronization through the internet network.');
-
-  try {
-    return await task();
-  } finally {
-    if (await native.isWifiConnected()) {
-      const restored = await native.bindToAquaSenseNetwork();
-      if (!restored) {
-        throw new Error('Cloud synchronization finished, but the direct AquaSense Wi-Fi route could not be restored. Reconnect Offline Mode.');
-      }
-    }
-  }
-}

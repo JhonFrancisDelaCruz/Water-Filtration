@@ -5,33 +5,10 @@ export function normalizeDeviceId(deviceId) {
   return deviceId.toLowerCase();
 }
 
-export function isCurrentUserScope(loadedUserId, userId) {
-  return typeof loadedUserId === 'string' &&
-    typeof userId === 'string' &&
-    userId.length > 0 &&
-    loadedUserId.toLowerCase() === userId.toLowerCase();
-}
-
 export function requireDeviceId(deviceId) {
   const normalized = normalizeDeviceId(deviceId);
-  if (!normalized) throw new Error('Select a device you own first.');
+  if (!normalized) throw new Error('Connect to your AquaSense ESP32 first.');
   return normalized;
-}
-
-export function isValidAssignment(device) {
-  return Boolean(
-    device &&
-    normalizeDeviceId(device.id) &&
-    device.is_active !== false,
-  );
-}
-
-export function findAssignedDevice(devices, deviceId) {
-  const normalized = normalizeDeviceId(deviceId);
-  if (!normalized || !Array.isArray(devices)) return null;
-  return devices.find((device) =>
-    normalizeDeviceId(device?.id) === normalized && isValidAssignment(device)
-  ) || null;
 }
 
 export function matchesDevice(record, deviceId) {

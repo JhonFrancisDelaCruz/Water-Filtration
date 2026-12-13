@@ -19,7 +19,6 @@ import {
   getValidCompletedCycles,
   getValidInProgressCycles,
 } from '../services/filtrationCycleRecords';
-import { classifyDataError } from '../services/networkErrors';
 
 const MAX_VISIBLE_STEPS = 5;
 
@@ -36,10 +35,7 @@ export default function FiltrationCycleSection() {
   const { dark } = useTheme();
   const colors = getColors(dark);
   const {
-    connectionMode,
-    offlineModeEnabled,
     wifiApCycleState,
-    isOwner,
     activeDeviceId,
     activeLatest,
   } = useAquasense();
@@ -54,13 +50,11 @@ export default function FiltrationCycleSection() {
 
   const requestIdRef = React.useRef(0);
   const activeDeviceIdRef = React.useRef(activeDeviceId);
-  const isOwnerRef = React.useRef(isOwner);
   const actionInFlightRef = React.useRef('');
 
   useLayoutEffect(() => {
     activeDeviceIdRef.current = activeDeviceId;
-    isOwnerRef.current = isOwner;
-  }, [activeDeviceId, isOwner]);
+  }, [activeDeviceId]);
 
   const refresh = useCallback(async () => {
     const requestId = ++requestIdRef.current;
@@ -75,7 +69,7 @@ export default function FiltrationCycleSection() {
     try {
       const next = await getFiltrationCycles({
         deviceId: activeDeviceId,
-        preferOffline: offlineModeEnabled || connectionMode !== 'wifi_online',
+        preferOffline: true,
       });
       if (requestId === requestIdRef.current && activeDeviceIdRef.current === activeDeviceId) {
         setCycles(filterDeviceRecords(next, activeDeviceId));
@@ -84,20 +78,15 @@ export default function FiltrationCycleSection() {
       }
     } catch (error) {
       if (requestId === requestIdRef.current && activeDeviceIdRef.current === activeDeviceId) {
-        const dataError = classifyDataError(error);
-        console.error('[Data] Filtration-cycle request failed', {
-          kind: dataError.kind,
-          code: error?.code || '',
-          status: Number(error?.status || error?.context?.status || 0),
-        });
-        setLoadError(dataError.message);
+        console.error('[Data] Local filtration-cycle request failed:', error?.message || error);
+        setLoadError(error?.message || 'Could not load local filtration cycles.');
       }
     } finally {
       if (requestId === requestIdRef.current && activeDeviceIdRef.current === activeDeviceId) {
         setLoading(false);
       }
     }
-  }, [activeDeviceId, connectionMode, offlineModeEnabled]);
+  }, [activeDeviceId]);
 
   useEffect(() => {
     const timer = setTimeout(() => { void refresh(); }, 0);
@@ -219,10 +208,6 @@ export default function FiltrationCycleSection() {
   const runAction = async (action) => {
     const deviceId = activeDeviceId;
     if (!deviceId || activeDeviceIdRef.current !== deviceId) return;
-    if (!isOwnerRef.current) {
-      setActionError('Connect to the ESP32 first.');
-      return;
-    }
     if (actionInFlightRef.current === deviceId) return;
     actionInFlightRef.current = deviceId;
     setBusyDeviceId(deviceId);
@@ -247,15 +232,12 @@ export default function FiltrationCycleSection() {
     }
     await startFiltrationCycle({
       deviceId: activeDeviceId,
-      isOwner,
-      offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
-      keepConnected: false,
       latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
     });
   };
 
   const confirmCompletion = () => {
-    if (!activeCycle || !isOwner || visibleBusy || visibleLoading || hasInvalidActiveCycle) return;
+    if (!activeCycle || !activeDeviceId || visibleBusy || visibleLoading || hasInvalidActiveCycle) return;
     showDialog(
       'Complete filtration cycle?',
       'Confirm that you manually finished this filtration cycle.',
@@ -266,9 +248,6 @@ export default function FiltrationCycleSection() {
           onPress: () => {
             void runAction(() => completeFiltrationCycle(activeCycle.id, {
               deviceId: activeDeviceId,
-              isOwner,
-              offlineMode: offlineModeEnabled || connectionMode !== 'wifi_online',
-              keepConnected: false,
               latestTurbidity: normalizeCalibratedNtuValue(activeLatest),
             }));
           },
@@ -440,8 +419,7 @@ export default function FiltrationCycleSection() {
           ? confirmCompletion
           : () => { void runAction(startCycle); }}
         disabled={
-          !isOwner
-          || !activeDeviceId
+          !activeDeviceId
           || visibleLoading
           || visibleBusy
           || Boolean(loadError)

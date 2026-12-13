@@ -36,7 +36,7 @@ export default function HistoryScreen() {
 
   const readings = useMemo(() => {
     const merged = new Map();
-    offlineReadings.filter((reading) => reading.source_mode !== 'cloud').forEach((reading) => {
+    offlineReadings.forEach((reading) => {
       const key = String(reading.device_reading_id || reading.id);
       if (key) merged.set(key, reading);
     });

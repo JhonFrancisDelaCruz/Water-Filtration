@@ -4,7 +4,6 @@ import {
   saveOfflineAlert,
 } from './offlineStorage';
 import { requireDeviceId } from './deviceScope';
-import { getAlerts, manageCloudAlert } from './supabase';
 
 export const ALERT_DEFINITIONS = {
   device_offline: {
@@ -25,16 +24,6 @@ export const ALERT_DEFINITIONS = {
   sensor_uncalibrated: {
     title: 'Sensor Uncalibrated',
     description: 'Calibration is not configured, so water quality cannot be reliably interpreted.',
-    severity: 'warning',
-  },
-  cloud_sync_successful: {
-    title: 'Cloud Sync Successful',
-    description: 'Queued offline readings were uploaded to Supabase.',
-    severity: 'info',
-  },
-  cloud_sync_failed: {
-    title: 'Cloud Sync Failed',
-    description: 'Queued readings could not be uploaded. They remain saved on this device.',
     severity: 'warning',
   },
   filtration_cycle_started: {
@@ -66,7 +55,6 @@ export async function recordAlertEvent(deviceId, eventType, eventKey, createdAt 
     message: definition.description,
     severity: definition.severity,
     is_read: false,
-    is_synced: false,
     created_at: createdAt,
     source_mode: 'app_event',
   };
@@ -84,7 +72,7 @@ export async function recordSensorUncalibratedAlert(deviceId, eventKey) {
   return recordAlertEvent(scopedDeviceId, 'sensor_uncalibrated', eventKey);
 }
 
-export async function resolveSensorUncalibratedAlerts(deviceId, { syncCloud = false, isOwner = false } = {}) {
+export async function resolveSensorUncalibratedAlerts(deviceId) {
   const scopedDeviceId = requireDeviceId(deviceId);
   const localAlerts = await getOfflineAlerts(scopedDeviceId);
   for (const alert of localAlerts) {
@@ -92,25 +80,4 @@ export async function resolveSensorUncalibratedAlerts(deviceId, { syncCloud = fa
       await markOfflineAlertRead(scopedDeviceId, alert.id);
     }
   }
-
-  if (!syncCloud || !isOwner) return;
-  const cloudAlerts = await getAlerts(scopedDeviceId);
-  for (const alert of cloudAlerts) {
-    if (alert.event_type === 'sensor_uncalibrated' && !alert.is_read) {
-      await manageCloudAlert(scopedDeviceId, 'mark_read', alert.id);
-    }
-  }
-}
-
-export async function recordCloudSyncFailure(deviceId) {
-  const scopedDeviceId = requireDeviceId(deviceId);
-  const alerts = await getOfflineAlerts(scopedDeviceId);
-  const latestFailure = alerts.find((alert) => alert.event_type === 'cloud_sync_failed');
-  const latestSuccess = alerts.find((alert) => alert.event_type === 'cloud_sync_successful');
-  const failureIsActive = latestFailure
-    && (!latestSuccess || Date.parse(latestFailure.created_at) > Date.parse(latestSuccess.created_at));
-  const eventKey = failureIsActive
-    ? latestFailure.event_key
-    : `cloud-sync-failed:${Date.now()}`;
-  return recordAlertEvent(scopedDeviceId, 'cloud_sync_failed', eventKey);
 }

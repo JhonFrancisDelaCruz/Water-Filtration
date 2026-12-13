@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/aquasense-registration-wifi-sensor
+      - offline-only-cleanup
       - main
   pull_request:
   workflow_dispatch:
@@ -22,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile and run native firmware policy/math tests
+      - name: Compile and run native firmware sensor math tests
         working-directory: Aquasense_ESP32
         run: |
           set -euo pipefail
@@ -43,29 +44,6 @@ jobs:
           arduino-cli core install esp32:esp32@4.0.0
           arduino-cli lib install "Adafruit GFX Library"
           arduino-cli lib install "Adafruit SSD1306"
-          arduino-cli lib install "PubSubClient"
-
-      - name: Create compile-only local credentials
-        working-directory: Aquasense_ESP32
-        run: |
-          cat > secrets.h <<'EOF'
-          #pragma once
-          #define SUPABASE_FUNCTION_URL "https://example.invalid/functions/v1/receive-sensor-data"
-          #define SUPABASE_PUBLISHABLE_KEY "compile-only-placeholder"
-          #define AQUASENSE_DEVICE_ID "00000000-0000-4000-8000-000000000000"
-          #define AQUASENSE_DEVICE_SECRET "compile-only-device-secret-000000000000"
-          #define AQUASENSE_ADMIN_CERT_PUBLIC_KEY_HEX "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
-          EOF
-          cat > mqtt_secrets.h <<'EOF'
-          #pragma once
-          #define AQUASENSE_MQTT_USERNAME "compile-only"
-          #define AQUASENSE_MQTT_PASSWORD "compile-only-password"
-          #define AQUASENSE_MQTT_CA_CERT R"EOF(
-          -----BEGIN CERTIFICATE-----
-          COMPILE_ONLY_NOT_A_REAL_CERTIFICATE
-          -----END CERTIFICATE-----
-          )EOF"
-          EOF
 
       - name: Compile ESP32-S3 firmware
         run: |
