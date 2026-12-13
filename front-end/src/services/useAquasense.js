@@ -138,9 +138,7 @@ export function AquasenseProvider({ children }) {
       setLoading(true);
       try {
         let physicalDevice;
-        if (!activeDeviceId) {
-          physicalDevice = await connectLocalDevice();
-        } else if (await isAquaSenseWifiConnected()) {
+        if (await isAquaSenseWifiConnected()) {
           physicalDevice = await getAquaSenseWifiJson('/api/v1/device', { timeoutMs: 5000 });
           await saveConnectedDevice(physicalDevice);
         } else {
@@ -184,7 +182,7 @@ export function AquasenseProvider({ children }) {
     });
     connectPromiseRef.current = tracked;
     return tracked;
-  }, [activeDeviceId, connectLocalDevice, pollWifiApOnce, reloadLocalData, saveConnectedDevice]);
+  }, [connectLocalDevice, pollWifiApOnce, reloadLocalData, saveConnectedDevice]);
 
   const disconnectWifiAp = useCallback(async () => {
     if (pollTimerRef.current) {
