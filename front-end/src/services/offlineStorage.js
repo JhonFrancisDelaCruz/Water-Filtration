@@ -7,9 +7,9 @@ import {
 } from './deviceScope';
 import { normalizeNtuValue } from './ntuMeasurements';
 
-const READINGS_KEY = 'aquasense.local.readings.v2';
-const CYCLES_KEY = 'aquasense.local.cycles.v2';
-const ALERTS_KEY = 'aquasense.local.alerts.v2';
+const READINGS_KEY = 'aquasense.offline.readings.v1';
+const CYCLES_KEY = 'aquasense.offline.cycles.v1';
+const ALERTS_KEY = 'aquasense.offline.alerts.v1';
 const MAX_LOCAL_READINGS = 2000;
 const MAX_LOCAL_CYCLES = 200;
 const MAX_LOCAL_ALERTS = 100;
@@ -183,8 +183,16 @@ export async function upsertOfflineCycle(cycle) {
 
 export async function getOfflineAlerts(deviceId) {
   const id = requireDeviceId(deviceId);
-  return serialize(async () => (await readDeviceRows(ALERTS_KEY, id))
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)));
+  return serialize(async () => {
+    const rows = await readDeviceRows(ALERTS_KEY, id);
+    const clean = rows.map((row) => {
+      const alert = { ...row };
+      delete alert.is_synced;
+      return alert;
+    }).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    if (JSON.stringify(clean) !== JSON.stringify(rows)) await writeDeviceRows(ALERTS_KEY, id, clean);
+    return clean;
+  });
 }
 
 export async function saveOfflineAlert(alert) {
