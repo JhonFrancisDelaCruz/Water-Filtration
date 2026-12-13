@@ -60,6 +60,7 @@ export function AquasenseProvider({ children }) {
   const connectPromiseRef = useRef(null);
   const lastPersistedAtRef = useRef(0);
   const mountedRef = useRef(true);
+  const autoConnectAttemptedRef = useRef(false);
 
   useEffect(() => {
     activeDeviceIdRef.current = activeDeviceId;
@@ -226,11 +227,13 @@ export function AquasenseProvider({ children }) {
   }, [activeDeviceId, reloadLocalData]);
 
   useEffect(() => {
-    if (deviceLoading || wifiApStatus === 'connected' || wifiApStatus === 'connecting') return;
+    if (deviceLoading || autoConnectAttemptedRef.current) return;
+    if (wifiApStatus === 'connected' || wifiApStatus === 'connecting') return;
+    autoConnectAttemptedRef.current = true;
     void connectWifiAp().catch((connectionError) => {
       console.warn('[AquaSense] ESP32 AP auto-connect:', connectionError?.message || connectionError);
     });
-  }, [connectWifiAp, deviceLoading, wifiApStatus]);
+  }, [connectWifiAp, deviceLoading]);
 
   const activeReadings = useMemo(
     () => mergeReadings(wifiApReadings, offlineReadings),
