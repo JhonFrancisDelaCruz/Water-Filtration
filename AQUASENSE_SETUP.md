@@ -21,6 +21,8 @@ Confirm the physical resistor values and voltage at GPIO4 before powering the bo
 
 The firmware uses AP-only Wi-Fi mode. It does not join a router or use NTP. Cycle timestamps therefore use local phone timestamps when the app records cycle history.
 
+Android's INTERNET permission is retained only because Android requires it for HTTP sockets, including the local connection to 192.168.4.1. AquaSense sends no requests to external internet services.
+
 ## Local API
 
 - `GET /api/v1/device` — device ID and AP information
