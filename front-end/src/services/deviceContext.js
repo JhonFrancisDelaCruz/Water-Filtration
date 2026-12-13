@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { connectToAquaSenseWifi, disconnectAquaSenseWifi } from './esp32Wifi';
+import { connectToAquaSenseWifi } from './esp32Wifi';
 import { normalizeDeviceId } from './deviceScope';
 
 const DeviceContext = createContext(null);
@@ -12,7 +12,7 @@ export function DeviceProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadDevices = useCallback(async () => {
+  const loadSavedDevice = useCallback(async () => {
     setLoading(true);
     try {
       const raw = await AsyncStorage.getItem(DEVICE_KEY);
@@ -21,16 +21,16 @@ export function DeviceProvider({ children }) {
       const device = id ? { ...saved, id, device_name: saved?.device_name || 'AquaSense ESP32' } : null;
       setActiveDevice(device);
       setError('');
-      return device ? [device] : [];
+      return device;
     } catch (e) {
       setError(e?.message || 'Could not load the saved AquaSense device.');
-      return [];
+      return null;
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void Promise.resolve().then(loadDevices); }, [loadDevices]);
+  useEffect(() => { void Promise.resolve().then(loadSavedDevice); }, [loadSavedDevice]);
 
   const saveConnectedDevice = useCallback(async (physical) => {
     const id = normalizeDeviceId(physical?.device_id || physical?.id);
@@ -62,19 +62,7 @@ export function DeviceProvider({ children }) {
     }
   }, [saveConnectedDevice]);
 
-  const selectDevice = useCallback(async (deviceId) => {
-    const id = normalizeDeviceId(deviceId);
-    if (!activeDevice || activeDevice.id !== id) throw new Error('Connect to your AquaSense ESP32 first.');
-    return activeDevice;
-  }, [activeDevice]);
 
-  const clearActiveDevice = useCallback(async () => {
-    await disconnectAquaSenseWifi();
-    await AsyncStorage.multiRemove([DEVICE_KEY, ACTIVE_KEY, 'aquasense.activeDeviceId']);
-    setActiveDevice(null);
-  }, []);
-
-  const refreshSelectedDevice = useCallback(async () => loadDevices(), [loadDevices]);
 
   const value = useMemo(() => ({
     activeDevice,
@@ -83,11 +71,7 @@ export function DeviceProvider({ children }) {
     connectLocalDevice,
     saveConnectedDevice,
     error,
-    loadDevices,
-    selectDevice,
-    clearActiveDevice,
-    refreshSelectedDevice,
-  }), [activeDevice, loading, connectLocalDevice, saveConnectedDevice, error, loadDevices, selectDevice, clearActiveDevice, refreshSelectedDevice]);
+  }), [activeDevice, loading, connectLocalDevice, saveConnectedDevice, error]);
 
   return <DeviceContext.Provider value={value}>{children}</DeviceContext.Provider>;
 }
