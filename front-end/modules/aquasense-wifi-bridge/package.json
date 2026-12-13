@@ -1,0 +1,6 @@
+{
+  "name": "aquasense-wifi-bridge",
+  "version": "1.0.0",
+  "description": "Android local Wi-Fi bridge for connecting to the AquaSense ESP32 access point.",
+  "license": "UNLICENSED"
+}
