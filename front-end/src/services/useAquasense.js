@@ -126,6 +126,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     offlineModeEnabled,
     offlineModeLoading,
     setOfflineModeEnabled,
+    connectLocalDevice,
     loading: deviceLoading,
     error: deviceSelectionError,
   } = useDevice();
@@ -886,10 +887,6 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
   const connectWifiAp = useCallback(() => {
     if (wifiApConnectPromiseRef.current) return wifiApConnectPromiseRef.current;
     const operation = (async () => {
-      const deviceId = activeDeviceId;
-      if (!deviceId || !isOwner) {
-        throw new Error('Connect to your AquaSense ESP32 first.');
-      }
       if (wifiPollTimerRef.current) {
         clearInterval(wifiPollTimerRef.current);
         wifiPollTimerRef.current = null;
@@ -902,14 +899,11 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
         if (await isAquaSenseWifiConnected()) {
           physicalDevice = await getAquaSenseWifiJson('/api/v1/device', { timeoutMs: 5000 });
         } else {
-          physicalDevice = await connectToAquaSenseWifi();
+          physicalDevice = await connectLocalDevice();
         }
-        if (String(physicalDevice?.device_id || '').toLowerCase() !== String(deviceId).toLowerCase()) {
-          throw new Error('The connected Wi-Fi network belongs to a different ESP32.');
-        }
-        if (activeDeviceIdRef.current !== deviceId) {
-          throw new Error('The selected AquaSense device changed during Wi-Fi connection.');
-        }
+        const deviceId = String(physicalDevice?.device_id || physicalDevice?.id || '').toLowerCase();
+        if (!deviceId) throw new Error('The ESP32 did not provide its device ID.');
+        activeDeviceIdRef.current = deviceId;
         await pollWifiApOnce(deviceId);
         setWifiApStatus('connected');
         setWifiApError('');
@@ -942,7 +936,7 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     });
     wifiApConnectPromiseRef.current = tracked;
     return tracked;
-  }, [activeDeviceId, isOwner, offlineModeEnabled, pollWifiApOnce, setOfflineModeEnabled]);
+  }, [connectLocalDevice, pollWifiApOnce]);
 
   const disconnectWifiAp = useCallback(async () => {
     if (wifiPollTimerRef.current) {
