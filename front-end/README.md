@@ -9,7 +9,7 @@ AquaSense connects directly to the ESP32-S3 Wi-Fi Access Point. The app does not
 - ESP32 local address: `192.168.4.1`
 - Android 10 or newer is required for the direct Wi-Fi connection module.
 
-The app automatically connects to the ESP32 and reads NTU through its local HTTP API.
+The app automatically connects to the ESP32 and reads NTU through its local HTTP API. Android's INTERNET permission is retained only because Android requires it for HTTP sockets, including the local connection to 192.168.4.1. AquaSense sends no requests to external internet services.
 
 ## Local data
 
