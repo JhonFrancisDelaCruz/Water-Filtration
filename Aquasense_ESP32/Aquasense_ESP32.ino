@@ -319,9 +319,9 @@ void setup() {
     deviceId = makeDeviceId();
     preferences.putString("device_id", deviceId);
   }
-  cleanWaterReferenceVolts = preferences.getFloat("clear_water_v", TURBIDITY_NTU_REFERENCE_CLEAR_VOLTS);
+  cleanWaterReferenceVolts = preferences.getFloat("clear_water_v", TURBIDITY_V_CLEAR_VOLTS);
   if (!isValidCleanWaterVoltage(cleanWaterReferenceVolts)) {
-    cleanWaterReferenceVolts = TURBIDITY_NTU_REFERENCE_CLEAR_VOLTS;
+    cleanWaterReferenceVolts = TURBIDITY_V_CLEAR_VOLTS;
   }
   clearNtuThreshold = preferences.getFloat("clear_ntu", TURBIDITY_GOOD_MAX_NTU);
   muddyNtuThreshold = preferences.getFloat("muddy_ntu", TURBIDITY_WARNING_MAX_NTU);
