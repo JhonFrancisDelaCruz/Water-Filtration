@@ -41,6 +41,7 @@ export function AquasenseProvider({ children }) {
     activeDevice,
     activeDeviceId,
     connectLocalDevice,
+    saveConnectedDevice,
     loading: deviceLoading,
   } = useDevice();
 
@@ -141,14 +142,12 @@ export function AquasenseProvider({ children }) {
           physicalDevice = await connectLocalDevice();
         } else if (await isAquaSenseWifiConnected()) {
           physicalDevice = await getAquaSenseWifiJson('/api/v1/device', { timeoutMs: 5000 });
+          await saveConnectedDevice(physicalDevice);
         } else {
           physicalDevice = await connectLocalDevice();
         }
         const deviceId = String(physicalDevice?.device_id || physicalDevice?.id || '').toLowerCase();
         if (!deviceId) throw new Error('The ESP32 did not provide its device ID.');
-        if (activeDeviceId && activeDeviceId !== deviceId) {
-          throw new Error('The connected ESP32 is different from the device saved on this phone.');
-        }
         activeDeviceIdRef.current = deviceId;
         await reloadLocalData(deviceId);
         await pollWifiApOnce(deviceId);
@@ -185,7 +184,7 @@ export function AquasenseProvider({ children }) {
     });
     connectPromiseRef.current = tracked;
     return tracked;
-  }, [activeDeviceId, connectLocalDevice, pollWifiApOnce, reloadLocalData]);
+  }, [activeDeviceId, connectLocalDevice, pollWifiApOnce, reloadLocalData, saveConnectedDevice]);
 
   const disconnectWifiAp = useCallback(async () => {
     if (pollTimerRef.current) {
