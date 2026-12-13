@@ -368,7 +368,7 @@ void setup() {
   }
   registerHttpRoutes();
   server.begin();
-  Serial.println("[SYSTEM] Local-only mode. No router or internet connection is used.");
+  Serial.println("[SYSTEM] Local-only mode active; no external network services are started.");
 }
 
 void loop() {
