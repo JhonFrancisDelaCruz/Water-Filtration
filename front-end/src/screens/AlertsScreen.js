@@ -22,7 +22,6 @@ export default function AlertsScreen() {
   const palette = getColors(dark);
   const topInset = useSafeTopInset();
   const {
-    activeDeviceId,
     offlineAlerts,
     markLocalAlertRead,
     markAllLocalAlertsRead,
