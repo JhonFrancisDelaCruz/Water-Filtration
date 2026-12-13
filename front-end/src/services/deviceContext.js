@@ -30,7 +30,7 @@ export function DeviceProvider({ children }) {
     }
   }, []);
 
-  useEffect(() => { void loadDevices(); }, [loadDevices]);
+  useEffect(() => { void Promise.resolve().then(loadDevices); }, [loadDevices]);
 
   const connectLocalDevice = useCallback(async () => {
     setLoading(true);
