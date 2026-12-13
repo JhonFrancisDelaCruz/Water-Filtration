@@ -41,6 +41,7 @@ export function AquasenseProvider({ children }) {
     activeDevice,
     activeDeviceId,
     connectLocalDevice,
+    loading: deviceLoading,
   } = useDevice();
 
   const [wifiApStatus, setWifiApStatus] = useState('disconnected');
@@ -136,7 +137,9 @@ export function AquasenseProvider({ children }) {
       setLoading(true);
       try {
         let physicalDevice;
-        if (await isAquaSenseWifiConnected()) {
+        if (!activeDeviceId) {
+          physicalDevice = await connectLocalDevice();
+        } else if (await isAquaSenseWifiConnected()) {
           physicalDevice = await getAquaSenseWifiJson('/api/v1/device', { timeoutMs: 5000 });
         } else {
           physicalDevice = await connectLocalDevice();
@@ -179,7 +182,7 @@ export function AquasenseProvider({ children }) {
     });
     connectPromiseRef.current = tracked;
     return tracked;
-  }, [connectLocalDevice, pollWifiApOnce, reloadLocalData]);
+  }, [activeDeviceId, connectLocalDevice, pollWifiApOnce, reloadLocalData]);
 
   const disconnectWifiAp = useCallback(async () => {
     if (pollTimerRef.current) {
@@ -217,11 +220,11 @@ export function AquasenseProvider({ children }) {
   }, [activeDeviceId, reloadLocalData]);
 
   useEffect(() => {
-    if (wifiApStatus === 'connected' || wifiApStatus === 'connecting') return;
+    if (deviceLoading || wifiApStatus === 'connected' || wifiApStatus === 'connecting') return;
     void connectWifiAp().catch((connectionError) => {
       console.warn('[AquaSense] ESP32 AP auto-connect:', connectionError?.message || connectionError);
     });
-  }, [connectWifiAp, wifiApStatus]);
+  }, [connectWifiAp, deviceLoading, wifiApStatus]);
 
   const activeReadings = useMemo(
     () => mergeReadings(wifiApReadings, offlineReadings),
@@ -272,7 +275,6 @@ export function AquasenseProvider({ children }) {
     connectionMode: 'wifi_ap_offline',
     deviceConnectionStatus: wifiApStatus === 'connected' ? 'wifi_ap_connected' : 'offline',
     backendStatus: 'offline',
-    cloudConnectionStatus: 'offline',
     wifiOnline: false,
     wifiApStatus,
     wifiApError,
