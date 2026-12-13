@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - fix/aquasense-registration-wifi-sensor
+      - offline-only-cleanup
   pull_request:
     branches:
       - fix/aquasense-registration-wifi-sensor
+      - offline-only-cleanup
   workflow_dispatch:
 
 jobs:
