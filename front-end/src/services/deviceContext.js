@@ -32,31 +32,35 @@ export function DeviceProvider({ children }) {
 
   useEffect(() => { void Promise.resolve().then(loadDevices); }, [loadDevices]);
 
+  const saveConnectedDevice = useCallback(async (physical) => {
+    const id = normalizeDeviceId(physical?.device_id || physical?.id);
+    if (!id) throw new Error('The ESP32 did not provide a valid device ID.');
+    const device = {
+      id,
+      device_name: physical?.name || physical?.device_name || 'AquaSense ESP32',
+      is_online: true,
+      last_seen: new Date().toISOString(),
+      connection_type: 'direct_wifi',
+    };
+    await AsyncStorage.setItem(DEVICE_KEY, JSON.stringify(device));
+    await AsyncStorage.setItem(ACTIVE_KEY, id);
+    setActiveDevice(device);
+    return device;
+  }, []);
+
   const connectLocalDevice = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
       const physical = await connectToAquaSenseWifi();
-      const id = normalizeDeviceId(physical?.device_id);
-      if (!id) throw new Error('The ESP32 did not provide a valid device ID.');
-      const device = {
-        id,
-        device_name: physical?.name || physical?.device_name || 'AquaSense ESP32',
-        is_online: true,
-        last_seen: new Date().toISOString(),
-        connection_type: 'direct_wifi',
-      };
-      await AsyncStorage.setItem(DEVICE_KEY, JSON.stringify(device));
-      await AsyncStorage.setItem(ACTIVE_KEY, id);
-      setActiveDevice(device);
-      return device;
+      return await saveConnectedDevice(physical);
     } catch (e) {
       setError(e?.message || 'Could not connect to AquaSense-ESP32.');
       throw e;
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [saveConnectedDevice]);
 
   const selectDevice = useCallback(async (deviceId) => {
     const id = normalizeDeviceId(deviceId);
@@ -77,12 +81,13 @@ export function DeviceProvider({ children }) {
     activeDeviceId: activeDevice?.id || '',
     loading,
     connectLocalDevice,
+    saveConnectedDevice,
     error,
     loadDevices,
     selectDevice,
     clearActiveDevice,
     refreshSelectedDevice,
-  }), [activeDevice, loading, connectLocalDevice, error, loadDevices, selectDevice, clearActiveDevice, refreshSelectedDevice]);
+  }), [activeDevice, loading, connectLocalDevice, saveConnectedDevice, error, loadDevices, selectDevice, clearActiveDevice, refreshSelectedDevice]);
 
   return <DeviceContext.Provider value={value}>{children}</DeviceContext.Provider>;
 }
