@@ -70,23 +70,19 @@ export function DeviceProvider({ children }) {
     setActiveDevice(null);
   }, []);
 
-  const setOfflineModeEnabled = useCallback(async () => true, []);
   const refreshSelectedDevice = useCallback(async () => loadDevices(), [loadDevices]);
 
   const value = useMemo(() => ({
-    devices: activeDevice ? [activeDevice] : [],
     activeDevice,
     activeDeviceId: activeDevice?.id || '',
     loading,
-    loadedUserId: 'local',
-    assignmentStatus: activeDevice ? 'confirmed' : 'unavailable',
     connectLocalDevice,
     error,
     loadDevices,
     selectDevice,
     clearActiveDevice,
     refreshSelectedDevice,
-  }), [activeDevice, loading, setOfflineModeEnabled, connectLocalDevice, error, loadDevices, selectDevice, clearActiveDevice, refreshSelectedDevice]);
+  }), [activeDevice, loading, connectLocalDevice, error, loadDevices, selectDevice, clearActiveDevice, refreshSelectedDevice]);
 
   return <DeviceContext.Provider value={value}>{children}</DeviceContext.Provider>;
 }
