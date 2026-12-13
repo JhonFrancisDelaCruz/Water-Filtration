@@ -1140,29 +1140,24 @@ export function AquasenseProvider({ children, refreshMs = 30000 }) {
     }
   }, [cleanupBleSubscriptions, clearReconnectTimer, resetLiveBleReadings]);
 
-  // Offline Mode reconnects through the ESP32's own Wi-Fi access point, never BLE.
+  // Local-only app: discover and connect to the ESP32 AP automatically on startup.
   useEffect(() => {
-    const deviceId = activeDeviceId;
-    if (!offlineModeEnabled || !deviceId || !isOwner) {
-      offlineModeConnectAttemptRef.current = '';
-      if (!offlineModeEnabled) void disconnectWifiAp();
-      return undefined;
-    }
-    if (wifiApStatus === 'connected' || wifiApStatus === 'connecting' || wifiApStatus === 'error') return undefined;
-    if (offlineModeConnectAttemptRef.current === deviceId) return undefined;
+    if (!offlineModeEnabled) return undefined;
+    if (wifiApStatus === 'connected' || wifiApStatus === 'connecting') return undefined;
+    const attemptKey = activeDeviceId || 'discover-esp32-ap';
+    if (offlineModeConnectAttemptRef.current === attemptKey) return undefined;
 
-    offlineModeConnectAttemptRef.current = deviceId;
+    offlineModeConnectAttemptRef.current = attemptKey;
     void connectWifiAp()
-      .catch(async (connectionError) => {
-        if (activeDeviceIdRef.current !== deviceId) return;
+      .catch((connectionError) => {
         const reason = connectionError?.message || 'AquaSense Wi-Fi is temporarily unavailable.';
-        console.warn('[Offline Mode] Direct Wi-Fi connection failed:', reason);
+        console.warn('[AquaSense] Direct ESP32 Wi-Fi connection failed:', reason);
       })
       .finally(() => {
-        if (offlineModeConnectAttemptRef.current === deviceId) offlineModeConnectAttemptRef.current = '';
+        if (offlineModeConnectAttemptRef.current === attemptKey) offlineModeConnectAttemptRef.current = '';
       });
     return undefined;
-  }, [activeDeviceId, connectWifiAp, disconnectWifiAp, isOwner, offlineModeEnabled, setOfflineModeEnabled, wifiApStatus]);
+  }, [activeDeviceId, connectWifiAp, offlineModeEnabled, wifiApStatus]);
 
   const clearLocalHistory = useCallback(async () => {
     if (!activeDeviceId) return 0;
