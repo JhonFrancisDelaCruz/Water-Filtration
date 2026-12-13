@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { connectToAquaSenseWifi, disconnectAquaSenseWifi, getAquaSenseWifiJson, isAquaSenseWifiConnected } from './esp32Wifi';
+import { disconnectAquaSenseWifi, getAquaSenseWifiJson, isAquaSenseWifiConnected } from './esp32Wifi';
 import { useDevice } from './deviceContext';
 import {
   clearOfflineAlert,
