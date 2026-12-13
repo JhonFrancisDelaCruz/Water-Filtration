@@ -55,7 +55,6 @@ export async function recordAlertEvent(deviceId, eventType, eventKey, createdAt 
     message: definition.description,
     severity: definition.severity,
     is_read: false,
-    is_synced: true,
     created_at: createdAt,
     source_mode: 'app_event',
   };
