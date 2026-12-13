@@ -177,7 +177,7 @@ void registerHttpRoutes() {
     body += sensorValid ? String(latestNtu, 2) : "null";
     body += ",\"water_status\":\"" + waterStatus + "\"";
     body += ",\"data_source\":\"physical_sensor\",\"created_at_epoch\":0}";
-    sendJson(sensorValid ? 200 : 503, body);
+    sendJson(200, body);
   });
 
   server.on("/api/v1/sensor/settings", HTTP_GET, []() {
